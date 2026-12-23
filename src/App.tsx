@@ -8,7 +8,9 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   Droplets,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -17,7 +19,6 @@ import {
   HelpCircle,
   Lock,
   LogOut,
-  Mail,
   Moon,
   Pill,
   Plus,
@@ -72,6 +73,7 @@ import {
   saveAdminConfig,
 } from './utils/cycleEngine';
 import { exportClinicSummaryToPDF } from './utils/clinicPdfExport';
+import { exportCycleBackupToJSON } from './utils/cycleBackupExport';
 import {
   auth,
   clearAllSupportInquiriesFromFirestore,
@@ -83,13 +85,16 @@ import {
   fetchAllUsersFromFirestore,
   getClientDeviceLabel,
   getCurrentFirebaseIdToken,
+  grantSecretPassAuthorization,
   loadUserDocByUid,
+  loadUserDocFromServerByUid,
   logCustomerEntryToFirestore,
-  resendVerificationEmailFirebase,
   resolveCustomerPhoneUsed,
+  revokeSecretPassAuthorization,
   saveUserDocByUid,
   sendPasswordResetEmailFirebase,
   setFirebaseAuthRememberPersistence,
+  signInOrCreateWithSecretPasswordFirebase,
   signInWithEmailPasswordFirebase,
   signInWithGooglePopup,
   signOutFirebase,
@@ -101,7 +106,22 @@ import {
   subscribeToUserDocByUid,
   syncAdminConfigToFirestore,
   syncSupportInquiryToFirestore,
+  waitForFirestoreSync,
 } from './firebase';
+import {
+  clearActiveOfflineSession,
+  clearOfflinePendingChanges,
+  getActiveOfflineSession,
+  getOfflinePendingCount,
+  getOfflineVaultEntry,
+  isNavigatorOnline,
+  mergeCloudUserWithOfflineQueue,
+  queueOfflineUserDelta,
+  saveOfflineAccountSnapshot,
+  setActiveOfflineSession,
+  updateOfflineCachedUserData,
+  verifyOfflinePassword,
+} from './utils/offlineSync';
 import { BottomNavBar, CoreNavSection } from './components/BottomNavBar';
 import { CycleInsightsPanel } from './components/CycleInsightsPanel';
 import { FullScreenCalendarModal } from './components/FullScreenCalendarModal';
@@ -117,6 +137,7 @@ import { StudyExamSyncPlanner } from './components/StudyExamSyncPlanner';
 import { SidratuClinicHub } from './components/SidratuClinicHub';
 import { OwnerAdminDashboard } from './components/OwnerAdminDashboard';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { CycleDisruptorsGuide } from './components/CycleDisruptorsGuide';
 
 type TrackerSubTab = 'dates' | 'insights' | 'phases';
 type CheckinSubTab = 'mood' | 'journal' | 'badges';
@@ -136,7 +157,7 @@ interface QuickFindEntry {
   emoji: string;
   section: CoreNavSection;
   subTab?: string;
-  action?: 'open_calendar' | 'open_clinic_summary';
+  action?: 'open_calendar' | 'open_clinic_summary' | 'export_json_backup';
   keywords: string;
 }
 
@@ -292,6 +313,15 @@ const QUICK_FIND_ITEMS: QuickFindEntry[] = [
     action: 'open_clinic_summary',
     keywords: 'doctor clinic summary pdf export print report',
   },
+  {
+    id: 'qf-json-backup',
+    title: 'Export JSON Backup',
+    subtitle: 'Download all periods, daily symptoms & cycle logs as JSON',
+    emoji: '💾',
+    section: 'tracker',
+    action: 'export_json_backup',
+    keywords: 'export json backup download save period dates symptoms logs',
+  },
 ];
 
 const EDUCATION_VIDEOS = [
@@ -374,6 +404,20 @@ export default function App() {
 
   const [isAdminSession, setIsAdminSession] = useState<boolean>(false);
   const pendingAuthSourceRef = useRef<string | null>(null);
+  const pendingSecretPassCodeRef = useRef<string | null>(null);
+  const pendingPlainPassForVerifierRef = useRef<string | null>(null);
+  const syncingOfflineRef = useRef<boolean>(false);
+  const promptedReauthOnlineRef = useRef<boolean>(false);
+
+  const [isOnline, setIsOnline] = useState<boolean>(() => isNavigatorOnline());
+  const [isOfflineUnlockedSession, setIsOfflineUnlockedSession] = useState<boolean>(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [isSyncingOfflineLogs, setIsSyncingOfflineLogs] = useState<boolean>(false);
+  const [showCloudReauthModal, setShowCloudReauthModal] = useState<boolean>(false);
+  const [cloudReauthPassword, setCloudReauthPassword] = useState<string>('');
+  const [showCloudReauthPassword, setShowCloudReauthPassword] = useState<boolean>(false);
+  const [cloudReauthLoading, setCloudReauthLoading] = useState<boolean>(false);
+  const [cloudReauthError, setCloudReauthError] = useState<string | null>(null);
 
   // Theme & privacy UI state
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
@@ -424,11 +468,16 @@ export default function App() {
   // Collapsible accumulating data lists (collapsed by default to reduce scrolling)
   const [showPeriodHistory, setShowPeriodHistory] = useState<boolean>(false);
   const [showCycleAlerts, setShowCycleAlerts] = useState<boolean>(false);
-  const [showSymptomChecklist, setShowSymptomChecklist] = useState<boolean>(true);
+  const [showMoodSection, setShowMoodSection] = useState<boolean>(false);
+  const [showSymptomChecklist, setShowSymptomChecklist] = useState<boolean>(false);
+  const [showHabitsNotesSection, setShowHabitsNotesSection] = useState<boolean>(false);
   const [symptomSearch, setSymptomSearch] = useState<string>('');
   const [showSymptomHistoryList, setShowSymptomHistoryList] = useState<boolean>(false);
   const [showPillHistoryList, setShowPillHistoryList] = useState<boolean>(false);
   const [showBioscienceCenter, setShowBioscienceCenter] = useState<boolean>(false);
+  const [checkinCelebrationKey, setCheckinCelebrationKey] = useState<number>(0);
+  const [showCheckinCompleteBanner, setShowCheckinCompleteBanner] = useState<boolean>(false);
+  const prevCheckinCompleteRef = useRef<boolean>(false);
 
   // Auth form state
   const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot'>('login');
@@ -453,11 +502,9 @@ export default function App() {
   });
   const [authLoading, setAuthLoading] = useState(false);
   const [authNotice, setAuthNotice] = useState<{
-    tone: 'error' | 'info' | 'success' | 'verification';
+    tone: 'error' | 'info' | 'success';
     message: string;
-    pendingVerifyEmail?: string;
   } | null>(null);
-  const [resendLoading, setResendLoading] = useState(false);
 
   // Period editor inputs
   const [lmpStartInput, setLmpStartInput] = useState('');
@@ -517,6 +564,21 @@ export default function App() {
     }
   }, []);
 
+  // Track browser online / offline connectivity live
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => {
+      setIsOnline(false);
+      promptedReauthOnlineRef.current = false;
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
   // Subscribe to Firebase Auth state & bind ONLY the authenticated user's UID-scoped Firestore docs
   useEffect(() => {
     let unsubUserDoc: (() => void) | null = null;
@@ -538,9 +600,27 @@ export default function App() {
       cleanupDataListeners();
 
       if (!fbUser || !fbUser.email) {
+        const activeOffline = getActiveOfflineSession();
+        if (activeOffline) {
+          const vaultEntry = getOfflineVaultEntry(activeOffline.email);
+          if (vaultEntry?.userData) {
+            setFirebaseUid(vaultEntry.uid);
+            setCurrentEmail(vaultEntry.email);
+            setCurrentUser(vaultEntry.userData);
+            setIsOfflineUnlockedSession(true);
+            setPendingSyncCount(vaultEntry.pendingChanges?.actionCount || 0);
+            setUsersMap({});
+            setSupportInquiries([]);
+            setIsAdminSession(false);
+            setAuthInitialized(true);
+            return;
+          }
+        }
         setFirebaseUid(null);
         setCurrentEmail(null);
         setCurrentUser(null);
+        setIsOfflineUnlockedSession(false);
+        setPendingSyncCount(0);
         setUsersMap({});
         setSupportInquiries([]);
         setIsAdminSession(false);
@@ -550,49 +630,58 @@ export default function App() {
 
       const isGoogle = fbUser.providerData.some((p) => p.providerId === 'google.com');
       const isVerified = Boolean(fbUser.emailVerified || isGoogle);
-      if (!isVerified) {
-        // Strict privacy: do not keep an unverified account signed in or load data
-        setFirebaseUid(null);
-        setCurrentEmail(null);
-        setCurrentUser(null);
-        setUsersMap({});
-        setSupportInquiries([]);
-        setIsAdminSession(false);
-        setAuthInitialized(true);
-        return;
+      const pendingSecretCodeNow = pendingSecretPassCodeRef.current;
+
+      if (!isVerified && pendingSecretCodeNow) {
+        grantSecretPassAuthorization(fbUser.uid);
       }
 
       const cleanEmail = fbUser.email.trim().toLowerCase();
       const uid = fbUser.uid;
-      setFirebaseUid(uid);
-      setCurrentEmail(cleanEmail);
-
       const isOwnerEmail = cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase();
-      try {
-        if (isOwnerEmail && sessionStorage.getItem(STORAGE_ADMIN_SESSION_KEY) === 'true') {
-          setIsAdminSession(true);
-        } else if (!isOwnerEmail) {
-          setIsAdminSession(false);
-          sessionStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
-        }
-      } catch {
-        setIsAdminSession(false);
-      }
 
       const bootstrapAndSubscribe = async () => {
         const deviceLabel = getClientDeviceLabel();
         const nowIso = new Date().toISOString();
         const signInSource = pendingAuthSourceRef.current;
         pendingAuthSourceRef.current = null;
+        const secretPassForSession = pendingSecretPassCodeRef.current;
+        pendingSecretPassCodeRef.current = null;
+        const plainPassForVerifier = pendingPlainPassForVerifierRef.current;
+        pendingPlainPassForVerifierRef.current = null;
 
         try {
-          const existingDoc = await loadUserDocByUid(uid);
+          let existingDoc = await loadUserDocByUid(uid);
+          if (!existingDoc && !isNavigatorOnline()) {
+            const offlineFallback = getOfflineVaultEntry(cleanEmail);
+            if (offlineFallback?.userData) {
+              existingDoc = {
+                ...offlineFallback.userData,
+                uid,
+                email: cleanEmail,
+              };
+            }
+          }
           if (cancelled) return;
+
+          setFirebaseUid(uid);
+          setCurrentEmail(cleanEmail);
+
+          try {
+            if (isOwnerEmail && isVerified && sessionStorage.getItem(STORAGE_ADMIN_SESSION_KEY) === 'true') {
+              setIsAdminSession(true);
+            } else {
+              setIsAdminSession(false);
+              sessionStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
+            }
+          } catch {
+            setIsAdminSession(false);
+          }
 
           if (!existingDoc) {
             // Check authenticated legacy store migration first so genuine prior user data is preserved
             let legacyUser: UserData | null = null;
-            const idToken = await getCurrentFirebaseIdToken();
+            const idToken = isVerified ? await getCurrentFirebaseIdToken() : null;
             if (idToken) {
               try {
                 const migRes = await fetch('/api/users/migrate-legacy', {
@@ -604,8 +693,8 @@ export default function App() {
                 });
                 if (migRes.ok) {
                   const migJson = await migRes.json();
-                  if (migJson?.migrated && migJson.userData) {
-                    legacyUser = migJson.userData as UserData;
+                  if ((migJson?.found && migJson.user) || (migJson?.migrated && migJson.userData)) {
+                    legacyUser = (migJson.user || migJson.userData) as UserData;
                   }
                 }
               } catch {
@@ -641,12 +730,13 @@ export default function App() {
                   uid
                 );
 
+            const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
             const initialUser: UserData = {
               ...baseUser,
               uid,
               email: cleanEmail,
               name: fallbackName,
-              role: isOwnerEmail ? 'admin' : 'client',
+              role: isOwnerEmail && isVerified ? 'admin' : 'client',
               lastSignInAt: nowIso,
               lastUpdatedAt: nowIso,
               signInCount: Math.max(1, (legacyUser?.signInCount || 0) + 1),
@@ -655,33 +745,107 @@ export default function App() {
               signupSource:
                 legacyUser?.signupSource ||
                 signInSource ||
-                (isGoogle ? 'Google Sign In' : 'Verified Account'),
+                (secretPassForSession
+                  ? 'Secret Pass Instant Login'
+                  : isGoogle
+                  ? 'Google Sign In'
+                  : 'Verified Account'),
+              ...(secretPassForSession
+                ? {
+                    isVip: true,
+                    usedFreeAccessPassword: true,
+                    subscriptionStatus: 'free_password',
+                    subscriptionUntil: Date.now() + thirtyDaysMs,
+                    paymentMethod: '1-Month Free Pass Code',
+                    pendingPayment: null,
+                    submittedFreeCode: secretPassForSession,
+                  }
+                : {}),
             };
             delete (initialUser as unknown as Record<string, unknown>).password;
 
             clearDeletedEmailLocally(cleanEmail);
-            await saveUserDocByUid(uid, initialUser, { action: 'create' });
+            const offlinePendingEntry = getOfflineVaultEntry(cleanEmail);
+            const offlineQueuedCount = offlinePendingEntry?.pendingChanges?.actionCount || 0;
+            const userToSave =
+              offlinePendingEntry && offlineQueuedCount > 0
+                ? mergeCloudUserWithOfflineQueue(initialUser, offlinePendingEntry)
+                : initialUser;
+
+            await saveUserDocByUid(uid, userToSave, {
+              action: secretPassForSession ? 'free_code' : 'create',
+            });
             clearPendingSignupProfile();
 
+            if (offlineQueuedCount > 0 && isNavigatorOnline()) {
+              const syncedNow = await waitForFirestoreSync();
+              if (syncedNow) {
+                clearOfflinePendingChanges(cleanEmail, uid, userToSave);
+                setPendingSyncCount(0);
+                showToast(
+                  `✅ Uploaded ${offlineQueuedCount} offline period & cycle log(s) to your account.`,
+                  'success'
+                );
+              } else {
+                setPendingSyncCount(offlineQueuedCount);
+              }
+            } else {
+              setPendingSyncCount(offlineQueuedCount);
+            }
+
+            void saveOfflineAccountSnapshot({
+              uid,
+              email: cleanEmail,
+              userData: userToSave,
+              plainPasswordForVerifier: plainPassForVerifier || undefined,
+              isOfflinePendingAccount: false,
+              hasSecretPass: Boolean(secretPassForSession || userToSave.usedFreeAccessPassword),
+            });
+            clearActiveOfflineSession();
+            setIsOfflineUnlockedSession(false);
+
             if (!cancelled) {
-              setCurrentUser(initialUser);
+              setCurrentUser(userToSave);
             }
             void logCustomerEntryToFirestore(
-              initialUser,
-              pendingSignup ? 'Create Account' : isGoogle ? 'Google Sign In' : 'Sign In'
+              userToSave,
+              secretPassForSession
+                ? 'Secret Pass Login'
+                : pendingSignup
+                ? 'Create Account'
+                : isGoogle
+                ? 'Google Sign In'
+                : 'Sign In'
             );
           } else {
             clearPendingSignupProfile();
             let activeUser = existingDoc;
+            if (secretPassForSession) {
+              const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+              const vipUpgraded: UserData = {
+                ...activeUser,
+                isVip: true,
+                usedFreeAccessPassword: true,
+                subscriptionStatus: 'free_password',
+                subscriptionUntil: Date.now() + thirtyDaysMs,
+                paymentMethod: '1-Month Free Pass Code',
+                pendingPayment: null,
+                submittedFreeCode: secretPassForSession,
+                lastUpdatedAt: nowIso,
+              };
+              await saveUserDocByUid(uid, vipUpgraded, { action: 'free_code' });
+              activeUser = vipUpgraded;
+            }
+
             if (signInSource) {
               const updatedLoginMeta: UserData = {
-                ...existingDoc,
+                ...activeUser,
                 uid,
                 email: cleanEmail,
-                name: existingDoc.name || fbUser.displayName || cleanEmail.split('@')[0],
+                name: activeUser.name || fbUser.displayName || cleanEmail.split('@')[0],
                 lastSignInAt: nowIso,
-                lastUpdatedAt: nowIso,
-                signInCount: (existingDoc.signInCount || 0) + 1,
+                lastUpdatedAt: new Date().toISOString(),
+                signInCount: (activeUser.signInCount || 0) + 1,
                 deviceInfo: deviceLabel,
                 lastAppUrl: typeof window !== 'undefined' ? window.location.origin : '',
               };
@@ -689,9 +853,48 @@ export default function App() {
               activeUser = updatedLoginMeta;
               void logCustomerEntryToFirestore(
                 updatedLoginMeta,
-                isGoogle ? 'Google Sign In' : 'Sign In'
+                secretPassForSession
+                  ? 'Secret Pass Login'
+                  : isGoogle
+                  ? 'Google Sign In'
+                  : 'Sign In'
               );
+            } else if (secretPassForSession) {
+              void logCustomerEntryToFirestore(activeUser, 'Secret Pass Login');
             }
+
+            const offlinePendingEntry = getOfflineVaultEntry(cleanEmail);
+            const offlineQueuedCount = offlinePendingEntry?.pendingChanges?.actionCount || 0;
+            if (offlinePendingEntry && offlineQueuedCount > 0 && isNavigatorOnline()) {
+              const mergedUser = mergeCloudUserWithOfflineQueue(activeUser, offlinePendingEntry);
+              await saveUserDocByUid(uid, mergedUser, { action: 'normal' });
+              const syncedNow = await waitForFirestoreSync();
+              if (syncedNow) {
+                clearOfflinePendingChanges(cleanEmail, uid, mergedUser);
+                activeUser = mergedUser;
+                setPendingSyncCount(0);
+                showToast(
+                  `✅ Internet connected! Uploaded ${offlineQueuedCount} offline period & cycle log(s) to your account.`,
+                  'success'
+                );
+              } else {
+                setPendingSyncCount(offlineQueuedCount);
+              }
+            } else {
+              setPendingSyncCount(offlineQueuedCount);
+            }
+
+            void saveOfflineAccountSnapshot({
+              uid,
+              email: cleanEmail,
+              userData: activeUser,
+              plainPasswordForVerifier: plainPassForVerifier || undefined,
+              isOfflinePendingAccount: false,
+              hasSecretPass: Boolean(secretPassForSession || activeUser.usedFreeAccessPassword),
+            });
+            clearActiveOfflineSession();
+            setIsOfflineUnlockedSession(false);
+
             if (!cancelled) {
               setCurrentUser(activeUser);
             }
@@ -709,6 +912,7 @@ export default function App() {
         unsubUserDoc = subscribeToUserDocByUid(uid, (docUser) => {
           if (docUser) {
             setCurrentUser(docUser);
+            updateOfflineCachedUserData(cleanEmail, uid, docUser);
           }
         });
 
@@ -773,6 +977,74 @@ export default function App() {
     return Object.keys(allUsers).length;
   }, []);
 
+  const syncPendingOfflineLogsNow = useCallback(async () => {
+    if (!currentEmail || !firebaseUid || !isNavigatorOnline()) return;
+    if (!auth.currentUser || auth.currentUser.uid !== firebaseUid) return;
+    if (syncingOfflineRef.current) return;
+
+    const vaultEntry = getOfflineVaultEntry(currentEmail);
+    const queuedCount = vaultEntry?.pendingChanges?.actionCount || 0;
+    if (!vaultEntry || queuedCount <= 0) {
+      setPendingSyncCount(0);
+      return;
+    }
+
+    syncingOfflineRef.current = true;
+    setIsSyncingOfflineLogs(true);
+    try {
+      const serverUser = await loadUserDocFromServerByUid(firebaseUid);
+      const baseUser = serverUser || currentUser;
+      if (!baseUser) return;
+
+      const merged = mergeCloudUserWithOfflineQueue(baseUser, vaultEntry);
+      await saveUserDocByUid(firebaseUid, merged, { action: 'normal' });
+      const synced = await waitForFirestoreSync();
+      if (synced) {
+        clearOfflinePendingChanges(currentEmail, firebaseUid, merged);
+        setCurrentUser(merged);
+        setPendingSyncCount(0);
+        showToast(
+          `✅ Internet connected! Uploaded ${queuedCount} offline period & cycle log(s) to your account.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      console.warn('Could not sync offline logs yet:', err);
+    } finally {
+      syncingOfflineRef.current = false;
+      setIsSyncingOfflineLogs(false);
+    }
+  }, [currentEmail, firebaseUid, currentUser, showToast]);
+
+  // Automatically impute offline period & cycle logs the moment internet returns
+  useEffect(() => {
+    if (!isOnline || !currentUser || !currentEmail || !firebaseUid) return;
+    const queuedCount = getOfflinePendingCount(currentEmail);
+    if (queuedCount !== pendingSyncCount) {
+      setPendingSyncCount(queuedCount);
+    }
+    if (queuedCount <= 0) return;
+
+    if (auth.currentUser && auth.currentUser.uid === firebaseUid && !isOfflineUnlockedSession) {
+      void syncPendingOfflineLogsNow();
+    } else if (!promptedReauthOnlineRef.current) {
+      promptedReauthOnlineRef.current = true;
+      showToast(
+        `🌐 Internet is back! Tap "Upload Now" to sync ${queuedCount} offline period log(s) to your cloud account.`,
+        'info'
+      );
+    }
+  }, [
+    isOnline,
+    currentUser,
+    currentEmail,
+    firebaseUid,
+    pendingSyncCount,
+    isOfflineUnlockedSession,
+    syncPendingOfflineLogsNow,
+    showToast,
+  ]);
+
   const updateCurrentUser = useCallback(
     (
       updater: (prev: UserData) => UserData,
@@ -788,11 +1060,23 @@ export default function App() {
           email: currentEmail,
           lastUpdatedAt: new Date().toISOString(),
         };
-        void saveUserDocByUid(firebaseUid, updated, { action });
+        const hasLiveAuth = Boolean(auth.currentUser?.uid === firebaseUid) && !isOfflineUnlockedSession;
+        const onlineAndAuthed = isNavigatorOnline() && hasLiveAuth;
+
+        if (!onlineAndAuthed) {
+          const count = queueOfflineUserDelta(currentEmail, firebaseUid, prev, updated);
+          setPendingSyncCount(count);
+        } else {
+          updateOfflineCachedUserData(currentEmail, firebaseUid, updated);
+        }
+
+        if (hasLiveAuth) {
+          void saveUserDocByUid(firebaseUid, updated, { action });
+        }
         return updated;
       });
     },
-    [firebaseUid, currentEmail]
+    [firebaseUid, currentEmail, isOfflineUnlockedSession]
   );
 
   // Sync LMP input fields with latest real logged period when user opens/updates
@@ -849,10 +1133,14 @@ export default function App() {
 
     // First-time baseline: record current stage quietly without raising a false transition notification
     if (!priorStage) {
-      updateCurrentUser((prev) => ({
-        ...prev,
-        lastNotifiedStageKey: currentStage,
-      }));
+      const hasLiveAuth =
+        Boolean(auth.currentUser?.uid === firebaseUid) && !isOfflineUnlockedSession;
+      if (isNavigatorOnline() && hasLiveAuth) {
+        updateCurrentUser((prev) => ({
+          ...prev,
+          lastNotifiedStageKey: currentStage,
+        }));
+      }
       return;
     }
 
@@ -905,6 +1193,163 @@ export default function App() {
   // AUTH HANDLERS (FIREBASE AUTH ONLY + CREATE ACCOUNT -> LOG IN SECTION FLOW)
   // =========================================================================
 
+  const verifyFreeAccessCodeWithServer = useCallback(
+    async (codeInput: string): Promise<boolean> => {
+      const trimmed = codeInput.trim();
+      if (!trimmed) return false;
+      try {
+        const res = await fetch('/api/auth/verify-free-pass', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: trimmed }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          return Boolean(data?.valid);
+        }
+      } catch {
+        // Offline / fallback check
+      }
+      return isSecretVipPassword(trimmed, adminConfig.freeAccessPassword);
+    },
+    [adminConfig.freeAccessPassword]
+  );
+
+  const attemptOfflineAuth = async (
+    cleanEmail: string,
+    cleanPass: string,
+    mode: 'login' | 'signup' | 'forgot'
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const vaultEntry = getOfflineVaultEntry(cleanEmail);
+    const isSecretPass = isSecretVipPassword(cleanPass, adminConfig.freeAccessPassword);
+
+    if (vaultEntry) {
+      const passwordMatches = await verifyOfflinePassword(cleanPass, vaultEntry);
+      const canUnlock = passwordMatches || (Boolean(vaultEntry.hasSecretPass) && isSecretPass);
+      if (!canUnlock) {
+        return {
+          ok: false,
+          message: 'Incorrect password for offline login on this device.',
+        };
+      }
+
+      let unlockedUser = vaultEntry.userData;
+      if (isSecretPass && vaultEntry.hasSecretPass) {
+        const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+        unlockedUser = {
+          ...unlockedUser,
+          isVip: true,
+          usedFreeAccessPassword: true,
+          subscriptionStatus: 'free_password',
+          subscriptionUntil: Math.max(unlockedUser.subscriptionUntil || 0, Date.now() + thirtyDaysMs),
+          paymentMethod: unlockedUser.paymentMethod || '1-Month Free Pass Code',
+        };
+      }
+
+      const needsCloudReauth = auth.currentUser?.uid !== vaultEntry.uid;
+      setActiveOfflineSession({
+        uid: vaultEntry.uid,
+        email: cleanEmail,
+        unlockedAt: new Date().toISOString(),
+        rememberMe,
+        needsCloudReauth,
+      });
+      setFirebaseUid(vaultEntry.uid);
+      setCurrentEmail(cleanEmail);
+      setCurrentUser(unlockedUser);
+      setIsOfflineUnlockedSession(needsCloudReauth);
+      setPendingSyncCount(vaultEntry.pendingChanges?.actionCount || 0);
+      setAuthPassword('');
+      setAuthNotice(null);
+      try {
+        localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
+        localStorage.setItem(STORAGE_REMEMBER_ME_KEY, String(rememberMe));
+      } catch {
+        // ignore
+      }
+      showToast(
+        '📴 Signed in offline! Log your periods & symptoms—they will upload automatically when internet returns.',
+        'success'
+      );
+      return { ok: true };
+    }
+
+    // No saved profile on this device yet: allow offline starter session on Create Account or Secret Pass
+    if (mode === 'signup' || isSecretPass) {
+      if (mode === 'signup' && !authName.trim()) {
+        return {
+          ok: false,
+          message: 'Please enter your full name to start logging periods offline.',
+        };
+      }
+      const offlineUid = `offline_${emailToDocId(cleanEmail)}`;
+      const displayName = authName.trim() || cleanEmail.split('@')[0];
+      const baseOfflineUser = createDefaultUserObject(
+        displayName,
+        cleanEmail,
+        '',
+        authAge.trim(),
+        authPhone.trim(),
+        offlineUid
+      );
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      const newOfflineUser: UserData = isSecretPass
+        ? {
+            ...baseOfflineUser,
+            isVip: true,
+            usedFreeAccessPassword: true,
+            subscriptionStatus: 'free_password',
+            subscriptionUntil: Date.now() + thirtyDaysMs,
+            paymentMethod: '1-Month Free Pass Code',
+            signupSource: 'Offline Secret Pass Login',
+          }
+        : {
+            ...baseOfflineUser,
+            signupSource: 'Offline Account',
+          };
+
+      await saveOfflineAccountSnapshot({
+        uid: offlineUid,
+        email: cleanEmail,
+        userData: newOfflineUser,
+        plainPasswordForVerifier: cleanPass,
+        isOfflinePendingAccount: true,
+        hasSecretPass: isSecretPass,
+      });
+      setActiveOfflineSession({
+        uid: offlineUid,
+        email: cleanEmail,
+        unlockedAt: new Date().toISOString(),
+        rememberMe,
+        needsCloudReauth: true,
+      });
+      setFirebaseUid(offlineUid);
+      setCurrentEmail(cleanEmail);
+      setCurrentUser(newOfflineUser);
+      setIsOfflineUnlockedSession(true);
+      setPendingSyncCount(0);
+      setAuthPassword('');
+      setAuthNotice(null);
+      try {
+        localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
+        localStorage.setItem(STORAGE_REMEMBER_ME_KEY, String(rememberMe));
+      } catch {
+        // ignore
+      }
+      showToast(
+        '📴 Offline workspace ready! Log your period dates now—they will upload automatically once internet returns.',
+        'success'
+      );
+      return { ok: true };
+    }
+
+    return {
+      ok: false,
+      message:
+        'No offline account is saved on this device for this email yet. Switch to Create Account (or use your free access pass) to start logging periods offline right now, or connect to internet once.',
+    };
+  };
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanEmail = authEmail.trim().toLowerCase();
@@ -915,6 +1360,13 @@ export default function App() {
     }
 
     if (authMode === 'forgot') {
+      if (!isNavigatorOnline()) {
+        setAuthNotice({
+          tone: 'error',
+          message: 'Password reset emails require an internet connection.',
+        });
+        return;
+      }
       setAuthLoading(true);
       const sent = await sendPasswordResetEmailFirebase(cleanEmail);
       setAuthLoading(false);
@@ -941,8 +1393,99 @@ export default function App() {
       return;
     }
 
+    // Immediate offline login / period logging support when internet is unavailable
+    if (!isNavigatorOnline()) {
+      setAuthLoading(true);
+      const offlineRes = await attemptOfflineAuth(cleanEmail, cleanPass, authMode);
+      setAuthLoading(false);
+      if (!offlineRes.ok && offlineRes.message) {
+        setAuthNotice({ tone: 'error', message: offlineRes.message });
+      }
+      return;
+    }
+
     setAuthLoading(true);
     await setFirebaseAuthRememberPersistence(rememberMe);
+
+    const isSecretPass = await verifyFreeAccessCodeWithServer(cleanPass);
+
+    if (isSecretPass) {
+      if (authMode === 'signup' && authName.trim()) {
+        savePendingSignupProfile({
+          email: cleanEmail,
+          name: authName.trim(),
+          age: authAge.trim(),
+          phone: authPhone.trim(),
+          createdAt: Date.now(),
+        });
+      }
+
+      pendingSecretPassCodeRef.current = cleanPass;
+      pendingPlainPassForVerifierRef.current = cleanPass;
+      pendingAuthSourceRef.current = 'Secret Pass Instant Login';
+
+      const secretRes = await signInOrCreateWithSecretPasswordFirebase(
+        cleanEmail,
+        cleanPass,
+        authName.trim()
+      );
+      setAuthLoading(false);
+
+      if (secretRes.user) {
+        setAuthPassword('');
+        try {
+          localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
+          localStorage.setItem(STORAGE_REMEMBER_ME_KEY, String(rememberMe));
+          if (cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase() && secretRes.emailVerified) {
+            setIsAdminSession(true);
+            sessionStorage.setItem(STORAGE_ADMIN_SESSION_KEY, 'true');
+          }
+        } catch {
+          // ignore
+        }
+        setAuthNotice(null);
+        showToast(
+          secretRes.createdAccount
+            ? '🌸 Instant login complete! Your account and 30-Day Free Pass are active.'
+            : '🌸 Instant login complete! Welcome back with your 30-Day Free Pass.',
+          'success'
+        );
+        return;
+      }
+
+      pendingAuthSourceRef.current = null;
+      pendingPlainPassForVerifierRef.current = null;
+      clearPendingSignupProfile();
+
+      if (secretRes.errorCode === 'auth/network-request-failed') {
+        pendingSecretPassCodeRef.current = null;
+        const offlineRes = await attemptOfflineAuth(cleanEmail, cleanPass, authMode);
+        if (!offlineRes.ok && offlineRes.message) {
+          setAuthNotice({ tone: 'error', message: offlineRes.message });
+        }
+        return;
+      }
+
+      if (secretRes.errorCode === 'auth/existing-account-protected') {
+        setAuthMode('login');
+        setAuthPassword('');
+        setAuthNotice({
+          tone: 'info',
+          message: `The email ${cleanEmail} already uses Google Sign-In or a personal password. Your Secret Access Pass is ready—click "Continue with Google" below or sign in with your personal password to enter your account and activate 30-day free access automatically.`,
+        });
+        return;
+      }
+
+      pendingSecretPassCodeRef.current = null;
+      const secretErrMsg =
+        secretRes.errorCode === 'auth/invalid-email'
+          ? 'Please enter a valid email address.'
+          : secretRes.errorCode === 'auth/too-many-requests'
+          ? 'Too many attempts. Please wait a minute before trying again.'
+          : secretRes.errorMessage || 'Could not complete instant login. Please try again.';
+      setAuthNotice({ tone: 'error', message: secretErrMsg });
+      return;
+    }
 
     if (authMode === 'signup') {
       if (!authName.trim()) {
@@ -963,6 +1506,15 @@ export default function App() {
       const res = await signUpWithEmailPasswordFirebase(cleanEmail, cleanPass, authName.trim());
       setAuthLoading(false);
 
+      if (res.errorCode === 'auth/network-request-failed') {
+        clearPendingSignupProfile();
+        const offlineRes = await attemptOfflineAuth(cleanEmail, cleanPass, 'signup');
+        if (!offlineRes.ok && offlineRes.message) {
+          setAuthNotice({ tone: 'error', message: offlineRes.message });
+        }
+        return;
+      }
+
       if (res.errorCode && res.errorCode !== 'auth/email-already-in-use') {
         clearPendingSignupProfile();
         const readableErr =
@@ -975,22 +1527,19 @@ export default function App() {
         return;
       }
 
-      // Every newly created account must verify & sign in through the Log In section (never auto-signed-in)
+      // Newly created account signs in through the Log In section (no email verification link required)
       setAuthPassword('');
       setAuthMode('login');
 
-      if (res.emailVerified) {
+      if (res.errorCode === 'auth/email-already-in-use') {
         setAuthNotice({
           tone: 'success',
-          message: `Account for ${cleanEmail} already exists and is verified. Please enter your password here in the Log In section.`,
+          message: `Account for ${cleanEmail} already exists. Please enter your password here in the Log In section.`,
         });
       } else {
         setAuthNotice({
-          tone: 'verification',
-          pendingVerifyEmail: cleanEmail,
-          message: res.verificationEmailSent
-            ? `Account created! Verification link sent to ${cleanEmail}. Verify via email (also check Spam), then sign in here in the Log In section.`
-            : `Account created for ${cleanEmail}. Verify your email first, then sign in here in the Log In section.`,
+          tone: 'success',
+          message: `Account created for ${cleanEmail}! Please enter your password here in the Log In section to sign in.`,
         });
       }
       return;
@@ -999,27 +1548,27 @@ export default function App() {
     // SIGN IN FLOW (All users & Owner Admin must authenticate through Firebase Auth)
     pendingAuthSourceRef.current =
       cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase() ? 'Admin Login' : 'Sign In';
+    pendingPlainPassForVerifierRef.current = cleanPass;
 
     const signInRes = await signInWithEmailPasswordFirebase(cleanEmail, cleanPass, false);
     setAuthLoading(false);
 
-    if (signInRes.errorCode === 'auth/email-not-verified') {
+    if (signInRes.errorCode === 'auth/network-request-failed') {
       pendingAuthSourceRef.current = null;
-      setAuthNotice({
-        tone: 'verification',
-        pendingVerifyEmail: cleanEmail,
-        message:
-          'Your email is not verified yet. Please check your inbox (and spam folder) to verify your account, or click Resend Verification Email below.',
-      });
+      pendingPlainPassForVerifierRef.current = null;
+      const offlineRes = await attemptOfflineAuth(cleanEmail, cleanPass, 'login');
+      if (!offlineRes.ok && offlineRes.message) {
+        setAuthNotice({ tone: 'error', message: offlineRes.message });
+      }
       return;
     }
 
-    if (signInRes.user && signInRes.emailVerified) {
+    if (signInRes.user) {
       setAuthPassword('');
       try {
         localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
         localStorage.setItem(STORAGE_REMEMBER_ME_KEY, String(rememberMe));
-        if (cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase()) {
+        if (cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase() && signInRes.emailVerified) {
           setIsAdminSession(true);
           sessionStorage.setItem(STORAGE_ADMIN_SESSION_KEY, 'true');
         }
@@ -1028,7 +1577,7 @@ export default function App() {
       }
       setAuthNotice(null);
       showToast(
-        cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase()
+        cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase() && signInRes.emailVerified
           ? '🛡️ Signed in to Owner Admin Dashboard.'
           : '🌸 Welcome back to BloomCampus!',
         'success'
@@ -1037,6 +1586,7 @@ export default function App() {
     }
 
     pendingAuthSourceRef.current = null;
+    pendingPlainPassForVerifierRef.current = null;
     const isOwnerAttempt = cleanEmail === OWNER_ADMIN_EMAIL.toLowerCase();
     const errMsg =
       signInRes.errorCode === 'auth/wrong-password' ||
@@ -1053,6 +1603,13 @@ export default function App() {
   };
 
   const handleGoogleLogin = async () => {
+    if (!isNavigatorOnline()) {
+      setAuthNotice({
+        tone: 'error',
+        message: 'Google Sign-In needs internet. Enter your email & password above to log in offline.',
+      });
+      return;
+    }
     setAuthLoading(true);
     pendingAuthSourceRef.current = 'Google Sign In';
     try {
@@ -1085,47 +1642,88 @@ export default function App() {
     }
   };
 
-  const handleResendVerificationEmail = async () => {
-    const targetEmail = (authNotice?.pendingVerifyEmail || authEmail).trim().toLowerCase();
-    if (!targetEmail || !authPassword.trim()) {
-      setAuthNotice({
-        tone: 'verification',
-        pendingVerifyEmail: targetEmail,
-        message: 'Enter your email and password in the Log In form above, then click Resend Verification Email.',
-      });
+  const handleCloudReauthSyncSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentEmail) return;
+    if (!isNavigatorOnline()) {
+      setCloudReauthError('Still offline. Please connect to internet first.');
       return;
     }
-    setResendLoading(true);
-    const res = await resendVerificationEmailFirebase(targetEmail, authPassword.trim());
-    setResendLoading(false);
-
-    if (res.alreadyVerified) {
-      setAuthNotice({
-        tone: 'success',
-        message: `${targetEmail} is already verified! Click Log In now.`,
-      });
-    } else if (res.sent) {
-      setAuthNotice({
-        tone: 'verification',
-        pendingVerifyEmail: targetEmail,
-        message: `New verification email sent to ${targetEmail}! Open your inbox (or Spam folder), click the link, then return here to Log In.`,
-      });
-    } else {
-      setAuthNotice({
-        tone: 'verification',
-        pendingVerifyEmail: targetEmail,
-        message:
-          res.errorMessage ||
-          'Could not resend verification email right now. Please verify your password and try again in a moment.',
-      });
+    const cleanPass = cloudReauthPassword.trim();
+    if (!cleanPass || cleanPass.length < 6) {
+      setCloudReauthError('Please enter your password (at least 6 characters).');
+      return;
     }
+
+    setCloudReauthLoading(true);
+    setCloudReauthError(null);
+    await setFirebaseAuthRememberPersistence(rememberMe);
+
+    const isSecretPass = await verifyFreeAccessCodeWithServer(cleanPass);
+    if (isSecretPass) {
+      pendingSecretPassCodeRef.current = cleanPass;
+      pendingPlainPassForVerifierRef.current = cleanPass;
+      pendingAuthSourceRef.current = 'Secret Pass Instant Login';
+      const secretRes = await signInOrCreateWithSecretPasswordFirebase(
+        currentEmail,
+        cleanPass,
+        currentUser?.name
+      );
+      setCloudReauthLoading(false);
+      if (secretRes.user) {
+        setCloudReauthPassword('');
+        setShowCloudReauthModal(false);
+        return;
+      }
+      pendingSecretPassCodeRef.current = null;
+      pendingPlainPassForVerifierRef.current = null;
+      pendingAuthSourceRef.current = null;
+      setCloudReauthError(
+        secretRes.errorCode === 'auth/existing-account-protected'
+          ? 'This account uses Google Sign-In or a personal password. Enter your personal password or tap Google Sign-In below.'
+          : secretRes.errorMessage || 'Could not sign in online. Please try again.'
+      );
+      return;
+    }
+
+    pendingPlainPassForVerifierRef.current = cleanPass;
+    pendingAuthSourceRef.current = 'Sign In';
+    const vaultEntry = getOfflineVaultEntry(currentEmail);
+    const res = await signInWithEmailPasswordFirebase(
+      currentEmail,
+      cleanPass,
+      Boolean(vaultEntry?.isOfflinePendingAccount),
+      currentUser?.name
+    );
+    setCloudReauthLoading(false);
+
+    if (res.user) {
+      setCloudReauthPassword('');
+      setShowCloudReauthModal(false);
+      return;
+    }
+
+    pendingPlainPassForVerifierRef.current = null;
+    pendingAuthSourceRef.current = null;
+
+    setCloudReauthError(
+      res.errorCode === 'auth/wrong-password' || res.errorCode === 'auth/invalid-credential'
+        ? 'Incorrect password. Please enter your account password or use Google Sign-In.'
+        : res.errorMessage || 'Could not verify online right now. Please try again.'
+    );
   };
 
   const handleSignOut = async () => {
+    pendingSecretPassCodeRef.current = null;
+    pendingPlainPassForVerifierRef.current = null;
+    clearActiveOfflineSession();
+    revokeSecretPassAuthorization();
     await signOutFirebase();
     setFirebaseUid(null);
     setCurrentEmail(null);
     setCurrentUser(null);
+    setIsOfflineUnlockedSession(false);
+    setPendingSyncCount(0);
     setUsersMap({});
     setSupportInquiries([]);
     setIsAdminSession(false);
@@ -1175,7 +1773,12 @@ export default function App() {
       };
     });
 
-    showToast('✅ Period dates and cycle length saved!', 'success');
+    showToast(
+      isOnline && !isOfflineUnlockedSession
+        ? '✅ Period dates and cycle length saved!'
+        : '📴 Period dates saved offline! Will upload automatically when internet returns.',
+      'success'
+    );
   };
 
   const handleCalendarSetStart = (dateStr: string) => {
@@ -1239,6 +1842,20 @@ export default function App() {
       }
     );
   }, [currentUser?.dailyLogs, selectedDateStr]);
+
+  const isDailyCheckinComplete = Boolean(
+    selectedDayLog.mood && selectedDayLog.symptoms && selectedDayLog.symptoms.length > 0
+  );
+
+  useEffect(() => {
+    if (isDailyCheckinComplete && !prevCheckinCompleteRef.current) {
+      setCheckinCelebrationKey((k) => k + 1);
+      setShowCheckinCompleteBanner(true);
+    } else if (!isDailyCheckinComplete) {
+      setShowCheckinCompleteBanner(false);
+    }
+    prevCheckinCompleteRef.current = isDailyCheckinComplete;
+  }, [isDailyCheckinComplete, selectedDateStr]);
 
   const updateDailyLogForDate = useCallback(
     (
@@ -1361,28 +1978,7 @@ export default function App() {
       return;
     }
 
-    let isValidPass = false;
-    const idToken = await getCurrentFirebaseIdToken();
-    if (idToken) {
-      try {
-        const res = await fetch('/api/auth/verify-free-pass', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({ code: codeInput }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          isValidPass = Boolean(data?.valid);
-        }
-      } catch {
-        isValidPass = isSecretVipPassword(codeInput, adminConfig.freeAccessPassword);
-      }
-    } else {
-      isValidPass = isSecretVipPassword(codeInput, adminConfig.freeAccessPassword);
-    }
+    const isValidPass = await verifyFreeAccessCodeWithServer(codeInput);
 
     if (!isValidPass) {
       showToast('Invalid free access password. Contact support for an active pass code.', 'warning');
@@ -1439,6 +2035,12 @@ export default function App() {
     }
   };
 
+  const handleExportJsonBackup = useCallback(() => {
+    if (!currentUser) return;
+    const filename = exportCycleBackupToJSON(currentUser, todayMetrics, sortedPeriods);
+    showToast(`💾 Exported JSON backup: ${filename}`, 'success');
+  }, [currentUser, todayMetrics, sortedPeriods, showToast]);
+
   const handleQuickFindJump = (item: QuickFindEntry) => {
     setQuickFindOpen(false);
     setQuickFindQuery('');
@@ -1449,6 +2051,10 @@ export default function App() {
     }
     if (item.action === 'open_clinic_summary') {
       setShowClinicSummaryModal(true);
+      return;
+    }
+    if (item.action === 'export_json_backup') {
+      handleExportJsonBackup();
       return;
     }
     setActiveSection(item.section);
@@ -1795,13 +2401,18 @@ export default function App() {
               </button>
             </div>
 
-            {/* Persistent Email Verification Banner */}
+            {/* Offline Login Helper Banner */}
+            {!isOnline && (
+              <div className="rounded-2xl p-3 bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold leading-relaxed">
+                📴 <strong>Offline Mode Ready:</strong> Log in with your saved password, your secret pass, or start via Create Account to log periods now—everything uploads automatically when internet returns.
+              </div>
+            )}
+
+            {/* Auth Status Banner */}
             {authNotice && (
               <div
-                className={`rounded-2xl p-3.5 border text-xs space-y-2.5 ${
-                  authNotice.tone === 'verification'
-                    ? 'bg-amber-50 border-amber-300 text-amber-950'
-                    : authNotice.tone === 'success'
+                className={`rounded-2xl p-3.5 border text-xs ${
+                  authNotice.tone === 'success'
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
                     : authNotice.tone === 'info'
                     ? 'bg-lavender-50 border-lavender-200 text-lavender-950'
@@ -1809,17 +2420,6 @@ export default function App() {
                 }`}
               >
                 <div className="font-bold leading-relaxed">{authNotice.message}</div>
-                {authNotice.tone === 'verification' && (
-                  <button
-                    type="button"
-                    onClick={handleResendVerificationEmail}
-                    disabled={resendLoading}
-                    className="w-full py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>{resendLoading ? 'Sending Verification Email...' : 'Resend Verification Email'}</span>
-                  </button>
-                )}
               </div>
             )}
 
@@ -1884,7 +2484,7 @@ export default function App() {
                       type={showAuthPassword ? 'text' : 'password'}
                       value={authPassword}
                       onChange={(e) => setAuthPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
+                      placeholder="Password or secret access code"
                       className="w-full pl-3.5 pr-20 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-lavender-500"
                       required
                     />
@@ -1963,6 +2563,7 @@ export default function App() {
         <footer className="text-center text-[11px] text-slate-500 py-3">
           Created by <strong>{CREATOR_NAME}</strong> · {CREATOR_EMAIL}
         </footer>
+        <OfflineIndicator />
       </div>
     );
   }
@@ -2050,6 +2651,17 @@ export default function App() {
               <span>Clinic PDF</span>
             </button>
 
+            <a
+              href="https://gemini.google.com/app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1.5 rounded-xl bg-lavender-700 hover:bg-lavender-800 text-white font-extrabold text-xs inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+              title="Open Gemini App or Web App for Further Research"
+            >
+              <span>Gemini</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+
             <button
               type="button"
               onClick={() => setPrivacyBlur((prev) => !prev)}
@@ -2107,6 +2719,34 @@ export default function App() {
 
       {/* MAIN CONTENT SHELL */}
       <main className="max-w-5xl mx-auto px-3 sm:px-5 pt-4 sm:pt-5 space-y-4">
+        {/* OFFLINE QUEUE / CLOUD RE-SYNC BANNER WHEN BACK ONLINE */}
+        {isOnline && pendingSyncCount > 0 && (
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-300 px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+            <div className="text-emerald-950 font-semibold">
+              {isSyncingOfflineLogs
+                ? `🔄 Uploading ${pendingSyncCount} offline period & cycle log(s) to your cloud account...`
+                : isOfflineUnlockedSession
+                ? `🌐 Internet is back! Sign in once to upload your ${pendingSyncCount} saved offline log(s) to your account.`
+                : `🌐 Internet is back! ${pendingSyncCount} offline log(s) ready to upload.`}
+            </div>
+            {!isSyncingOfflineLogs && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (auth.currentUser && !isOfflineUnlockedSession) {
+                    void syncPendingOfflineLogsNow();
+                  } else {
+                    setShowCloudReauthModal(true);
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs cursor-pointer shrink-0"
+              >
+                Upload Offline Logs →
+              </button>
+            )}
+          </div>
+        )}
+
         {/* SUBTLE CYCLE STAGE TRANSITION ALERT */}
         {stageTransitionAlert && currentUser.phaseShiftNotificationsEnabled !== false && (
           <div
@@ -2207,6 +2847,14 @@ export default function App() {
                   >
                     <FileText className="w-3.5 h-3.5" />
                     <span>Doctor Summary PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportJsonBackup}
+                    className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-xs flex items-center justify-center gap-1.5 border border-white/20 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export JSON Backup</span>
                   </button>
                 </div>
               </div>
@@ -2341,7 +2989,7 @@ export default function App() {
                         Update Your Last Period (LMP) Dates
                       </h3>
                       <p className="text-xs text-slate-600">
-                        Log your actual period start &amp; end dates. Cycle insights &amp; predictions calculate strictly from what you record.
+                        Log your actual period start &amp; end dates (works offline too and uploads automatically when internet returns).
                       </p>
                     </div>
                     <button
@@ -2688,6 +3336,9 @@ export default function App() {
                 })}
               </div>
             )}
+
+            {/* Underneath the Period section: Cycle Changes & Period Pause Guide */}
+            <CycleDisruptorsGuide />
           </div>
         )}
 
@@ -2780,11 +3431,50 @@ export default function App() {
                   <span>Open Pill Log →</span>
                 </button>
 
-                {/* Mood Grid */}
-                <section className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-2xs">
-                  <h3 className="font-display font-extrabold text-sm sm:text-base text-slate-900">
-                    How Are You Feeling Today?
-                  </h3>
+                {/* Mood Grid (Minimized by default) */}
+                <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowMoodSection((prev) => !prev)}
+                    aria-expanded={showMoodSection}
+                    className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-cream transition-colors cursor-pointer"
+                  >
+                    <h3 className="font-display font-extrabold text-sm sm:text-base text-slate-900">
+                      How Are You Feeling Today?
+                    </h3>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {selectedDayLog.mood && (
+                        <span
+                          key={`mood-badge-${selectedDayLog.mood}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-lavender-100 text-lavender-900 text-[11px] font-extrabold checkin-badge-bounce"
+                        >
+                          <svg
+                            viewBox="0 0 20 20"
+                            className="w-3.5 h-3.5 text-lavender-700"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M4.5 10.5L8.2 14.2L15.8 6.3"
+                              stroke="currentColor"
+                              strokeWidth="2.4"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="checkin-checkmark-path"
+                            />
+                          </svg>
+                          <span>{selectedDayLog.mood}</span>
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`w-4 h-4 text-slate-500 transition-transform ${
+                          showMoodSection ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </div>
+                  </button>
+                  {showMoodSection && (
+                  <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-100">
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                     {MOOD_CATEGORIES.map((m) => {
                       const active = selectedDayLog.mood === m.id;
@@ -2798,45 +3488,68 @@ export default function App() {
                               mood: curr.mood === m.id ? null : m.id,
                             }))
                           }
-                          className={`p-2.5 rounded-2xl border-2 text-xs font-extrabold flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                          className={`relative p-2.5 rounded-2xl border-2 text-xs font-extrabold flex flex-col items-center gap-1 transition-transform duration-200 cursor-pointer active:scale-95 ${
                             active
-                              ? 'bg-lavender-700 text-white border-lavender-700 shadow-sm scale-[1.02]'
-                              : 'bg-cream hover:bg-lavender-50 text-slate-800 border-slate-200'
+                              ? 'bg-lavender-700 text-white border-lavender-700 shadow-sm scale-[1.03] checkin-scale-pop'
+                              : 'bg-cream hover:bg-lavender-50 hover:scale-[1.01] text-slate-800 border-slate-200'
                           }`}
                         >
+                          {active && (
+                            <span
+                              key={`mood-check-${m.id}`}
+                              className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-emerald-400 text-emerald-950 flex items-center justify-center shadow-2xs checkin-badge-bounce"
+                              aria-hidden="true"
+                            >
+                              <span className="absolute inset-0 rounded-full bg-emerald-300/60 checkin-burst-ring pointer-events-none" />
+                              <svg viewBox="0 0 16 16" className="w-2.5 h-2.5 relative z-10" fill="none">
+                                <path
+                                  d="M3.5 8.5L6.5 11.5L12.5 4.8"
+                                  stroke="currentColor"
+                                  strokeWidth="2.3"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  className="checkin-checkmark-path"
+                                />
+                              </svg>
+                            </span>
+                          )}
                           <span className="text-lg">{m.emoji}</span>
                           <span>{m.id}</span>
                         </button>
                       );
                     })}
                   </div>
+                  </div>
+                  )}
                 </section>
 
                 {/* Searchable & Collapsible Symptoms */}
-                <section className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-2xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowSymptomChecklist((prev) => !prev)}
-                      className="font-display font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <span>Physical Symptoms ({selectedDayLog.symptoms.length} selected)</span>
-                      <ChevronDown
-                        className={`w-4 h-4 text-slate-500 transition-transform ${
-                          showSymptomChecklist ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
-                    <input
-                      type="search"
-                      value={symptomSearch}
-                      onChange={(e) => setSymptomSearch(e.target.value)}
-                      placeholder="Filter symptoms (e.g. cramps)..."
-                      className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs w-full sm:w-56"
+                <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowSymptomChecklist((prev) => !prev)}
+                    aria-expanded={showSymptomChecklist}
+                    className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-cream transition-colors cursor-pointer"
+                  >
+                    <span className="font-display font-extrabold text-sm sm:text-base text-slate-900">
+                      Physical Symptoms ({selectedDayLog.symptoms.length} selected)
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-500 transition-transform shrink-0 ${
+                        showSymptomChecklist ? 'rotate-180' : ''
+                      }`}
                     />
-                  </div>
+                  </button>
 
                   {showSymptomChecklist && (
+                    <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-slate-100 space-y-3">
+                      <input
+                        type="search"
+                        value={symptomSearch}
+                        onChange={(e) => setSymptomSearch(e.target.value)}
+                        placeholder="Filter symptoms (e.g. cramps)..."
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs w-full sm:w-64"
+                      />
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                       {filteredSymptoms.map((sym) => {
                         const checked = selectedDayLog.symptoms.includes(sym.id);
@@ -2853,12 +3566,12 @@ export default function App() {
                         return (
                           <div
                             key={sym.id}
-                            className={`rounded-xl border transition-all ${
+                            className={`rounded-xl border transition-all duration-200 ${
                               checked
                                 ? sym.redFlag
-                                  ? 'bg-rose-700 text-white border-rose-700 shadow-xs'
-                                  : 'bg-lavender-700 text-white border-lavender-700 shadow-xs'
-                                : 'bg-cream hover:bg-lavender-50 text-slate-800 border-slate-200'
+                                  ? 'bg-rose-700 text-white border-rose-700 shadow-xs checkin-scale-pop'
+                                  : 'bg-lavender-700 text-white border-lavender-700 shadow-xs checkin-scale-pop'
+                                : 'bg-cream hover:bg-lavender-50 hover:scale-[1.01] text-slate-800 border-slate-200'
                             }`}
                           >
                             <button
@@ -2881,13 +3594,33 @@ export default function App() {
                                   };
                                 })
                               }
-                              className="w-full px-3 py-2.5 text-xs font-bold flex items-center justify-between gap-2 cursor-pointer"
+                              className="w-full px-3 py-2.5 text-xs font-bold flex items-center justify-between gap-2 cursor-pointer active:scale-[0.98] transition-transform"
                             >
                               <span className="flex items-center gap-2 text-left">
                                 <span>{sym.emoji}</span>
                                 <span>{sym.id}</span>
                               </span>
-                              <span>{checked ? '✓' : '+'}</span>
+                              {checked ? (
+                                <span
+                                  key={`sym-check-${sym.id}`}
+                                  className="relative w-5 h-5 rounded-full bg-emerald-400 text-emerald-950 flex items-center justify-center shadow-2xs checkin-badge-bounce shrink-0"
+                                  aria-hidden="true"
+                                >
+                                  <span className="absolute inset-0 rounded-full bg-emerald-300/60 checkin-burst-ring pointer-events-none" />
+                                  <svg viewBox="0 0 16 16" className="w-3 h-3 relative z-10" fill="none">
+                                    <path
+                                      d="M3.5 8.5L6.5 11.5L12.5 4.8"
+                                      stroke="currentColor"
+                                      strokeWidth="2.3"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      className="checkin-checkmark-path"
+                                    />
+                                  </svg>
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 font-bold">+</span>
+                              )}
                             </button>
 
                             {checked && (
@@ -2937,61 +3670,152 @@ export default function App() {
                         );
                       })}
                     </div>
+                    </div>
                   )}
 
                   {(selectedDayLog.symptoms.includes('Severe Pain') ||
                     selectedDayLog.symptoms.includes('Heavy Flow / Clots')) && (
-                    <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-xs text-rose-950 font-semibold">
+                    <div className="mx-4 sm:mx-5 mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-300 text-xs text-rose-950 font-semibold">
                       🩺 Clinical Red Flag Logged: Severe pain or heavy clotting warrants a quick medical check-in. Use <strong>Clinic PDF</strong> in the top bar to share your log with a doctor.
                     </div>
                   )}
                 </section>
 
-                {/* Daily Habits & Notes */}
-                <section className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-2xs">
-                  <h3 className="font-display font-extrabold text-sm sm:text-base text-slate-900">
-                    Healthy Habits &amp; Private Notes
-                  </h3>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {HABIT_ITEMS.map((h) => {
-                      const done = selectedDayLog.habits.includes(h.id);
-                      return (
-                        <button
-                          key={h.id}
-                          type="button"
-                          onClick={() =>
-                            updateDailyLogForDate(selectedDateStr, (curr) => ({
-                              ...curr,
-                              habits: curr.habits.includes(h.id)
-                                ? curr.habits.filter((x) => x !== h.id)
-                                : [...curr.habits, h.id],
-                            }))
-                          }
-                          className={`p-2.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                            done
-                              ? 'bg-emerald-700 text-white border-emerald-700'
-                              : 'bg-cream hover:bg-emerald-50 text-slate-800 border-slate-200'
-                          }`}
-                        >
-                          <span>{h.emoji}</span>
-                          <span>{h.id}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                {/* Daily Habits & Notes (Minimized by default) */}
+                <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowHabitsNotesSection((prev) => !prev)}
+                    aria-expanded={showHabitsNotesSection}
+                    className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-cream transition-colors cursor-pointer"
+                  >
+                    <h3 className="font-display font-extrabold text-sm sm:text-base text-slate-900">
+                      Healthy Habits &amp; Private Notes ({selectedDayLog.habits.length} done{selectedDayLog.notes.trim() ? ' · Note saved' : ''})
+                    </h3>
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-500 transition-transform shrink-0 ${
+                        showHabitsNotesSection ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
 
-                  <textarea
-                    rows={2}
-                    value={selectedDayLog.notes}
-                    onChange={(e) =>
-                      updateDailyLogForDate(selectedDateStr, (curr) => ({
-                        ...curr,
-                        notes: e.target.value,
-                      }))
-                    }
-                    placeholder="Optional private note for today (cramp severity, triggers, exam stress)..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-lavender-500 privacy-sensitive"
-                  />
+                  {showHabitsNotesSection && (
+                    <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-slate-100 space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {HABIT_ITEMS.map((h) => {
+                          const done = selectedDayLog.habits.includes(h.id);
+                          return (
+                            <button
+                              key={h.id}
+                              type="button"
+                              onClick={() =>
+                                updateDailyLogForDate(selectedDateStr, (curr) => ({
+                                  ...curr,
+                                  habits: curr.habits.includes(h.id)
+                                    ? curr.habits.filter((x) => x !== h.id)
+                                    : [...curr.habits, h.id],
+                                }))
+                              }
+                              className={`p-2.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                                done
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-cream hover:bg-emerald-50 text-slate-800 border-slate-200'
+                              }`}
+                            >
+                              <span>{h.emoji}</span>
+                              <span>{h.id}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={selectedDayLog.notes}
+                        onChange={(e) =>
+                          updateDailyLogForDate(selectedDateStr, (curr) => ({
+                            ...curr,
+                            notes: e.target.value,
+                          }))
+                        }
+                        placeholder="Optional private note for today (cramp severity, triggers, exam stress)..."
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-lavender-500 privacy-sensitive"
+                      />
+                    </div>
+                  )}
+                </section>
+
+                {/* Celebratory Check-In Completion Control & Animated Checkmark Banner */}
+                <section className="bg-white rounded-2xl border border-slate-200 px-4 py-3 shadow-2xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    {showCheckinCompleteBanner || isDailyCheckinComplete ? (
+                      <div
+                        key={`celebration-${checkinCelebrationKey}`}
+                        role="status"
+                        aria-live="polite"
+                        className="flex-1 rounded-2xl bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 flex items-center gap-3 checkin-scale-pop"
+                      >
+                        <div className="relative w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs checkin-badge-bounce">
+                          <span className="absolute inset-0 rounded-full bg-emerald-400/55 checkin-burst-ring pointer-events-none" />
+                          <span
+                            className="absolute -top-1 -left-1 w-2 h-2 rounded-full bg-amber-400 checkin-sparkle pointer-events-none"
+                            style={{ animationDelay: '0.05s' }}
+                          />
+                          <span
+                            className="absolute -top-1.5 right-0 w-1.5 h-1.5 rounded-full bg-lavender-400 checkin-sparkle pointer-events-none"
+                            style={{ animationDelay: '0.12s' }}
+                          />
+                          <span
+                            className="absolute -bottom-1 -right-1 w-2 h-2 rounded-full bg-rose-400 checkin-sparkle pointer-events-none"
+                            style={{ animationDelay: '0.18s' }}
+                          />
+                          <svg viewBox="0 0 24 24" className="w-5 h-5 relative z-10" fill="none" aria-hidden="true">
+                            <path
+                              d="M5 12.5L9.5 17L19 7.5"
+                              stroke="currentColor"
+                              strokeWidth="2.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="checkin-checkmark-path"
+                            />
+                          </svg>
+                        </div>
+                        <div className="text-xs">
+                          <div className="font-display font-extrabold text-emerald-950">
+                            Daily Check-In Completed for {formatHumanDate(selectedDateStr)}!
+                          </div>
+                          <div className="text-emerald-800 font-semibold">
+                            Mood ({selectedDayLog.mood || 'Logged'}) &amp; {selectedDayLog.symptoms.length} symptom(s) saved.
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-slate-500 font-medium">
+                        Select your mood and any physical symptoms above to complete today&apos;s check-in.
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!selectedDayLog.mood && selectedDayLog.symptoms.length === 0) {
+                          showToast('Pick at least one mood or symptom above to complete your check-in.', 'warning');
+                          return;
+                        }
+                        setCheckinCelebrationKey((k) => k + 1);
+                        setShowCheckinCompleteBanner(true);
+                        showToast('✅ Daily mood & symptom check-in completed!', 'success');
+                      }}
+                      className={`px-4 py-2.5 rounded-xl font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer shrink-0 ${
+                        isDailyCheckinComplete
+                          ? 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs'
+                          : 'bg-lavender-700 hover:bg-lavender-800 text-white shadow-xs'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{isDailyCheckinComplete ? 'Check-In Saved' : 'Complete Check-In'}</span>
+                    </button>
+                  </div>
                 </section>
 
                 {/* Collapsible Logged Symptom Details */}
@@ -3144,7 +3968,7 @@ export default function App() {
               <BadgesMilestonesSection
                 userData={currentUser}
                 onNavigateSection={handleBadgeNavigate}
-                defaultExpanded={true}
+                defaultExpanded={false}
               />
             )}
           </div>
@@ -3299,13 +4123,24 @@ export default function App() {
                       </h3>
                       <p className="text-xs text-slate-600">{currentStageInfo.hormoneSummary}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowBioscienceCenter((prev) => !prev)}
-                      className="px-3.5 py-2 rounded-xl bg-lavender-700 hover:bg-lavender-800 text-white text-xs font-extrabold cursor-pointer"
-                    >
-                      {showBioscienceCenter ? 'Hide Deep Bioscience ▲' : 'Open Bioscience & Physiology ▼'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href="https://gemini.google.com/app"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-2 rounded-xl bg-lavender-50 hover:bg-lavender-100 text-lavender-900 border border-lavender-200 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <span>Research in Gemini</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setShowBioscienceCenter((prev) => !prev)}
+                        className="px-3.5 py-2 rounded-xl bg-lavender-700 hover:bg-lavender-800 text-white text-xs font-extrabold cursor-pointer"
+                      >
+                        {showBioscienceCenter ? 'Hide Deep Bioscience ▲' : 'Open Bioscience & Physiology ▼'}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
@@ -3530,6 +4365,14 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={handleExportJsonBackup}
+                className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold border border-emerald-200 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export JSON Backup</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowSupportModal(true)}
                 className="px-3 py-1.5 rounded-xl bg-lavender-50 hover:bg-lavender-100 text-lavender-900 font-bold border border-lavender-200 cursor-pointer"
               >
@@ -3558,7 +4401,18 @@ export default function App() {
         isDarkMode={isDarkMode}
       />
 
-      <OfflineIndicator />
+      <OfflineIndicator
+        pendingSyncCount={pendingSyncCount}
+        isSyncing={isSyncingOfflineLogs}
+        needsCloudReauth={isOfflineUnlockedSession}
+        onRequestSync={() => {
+          if (auth.currentUser && !isOfflineUnlockedSession) {
+            void syncPendingOfflineLogsNow();
+          } else {
+            setShowCloudReauthModal(true);
+          }
+        }}
+      />
 
       {/* FULL SCREEN CALENDAR MODAL */}
       <FullScreenCalendarModal
@@ -3743,6 +4597,14 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={handleExportJsonBackup}
+                className="px-4 py-3 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white font-display font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>JSON Backup</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => window.print()}
                 className="px-4 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
               >
@@ -3909,6 +4771,88 @@ export default function App() {
                 {supportSending ? 'Sending...' : 'Send Message →'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* CLOUD RE-AUTH & UPLOAD OFFLINE PERIOD LOGS MODAL */}
+      {showCloudReauthModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm p-4 flex items-center justify-center"
+          onClick={() => setShowCloudReauthModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white border-2 border-emerald-400 p-5 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display font-extrabold text-lg text-slate-900">
+                  🌐 Upload Your Offline Period Logs
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Confirm sign-in for <strong>{currentEmail}</strong> to sync {pendingSyncCount} offline update(s) safely to your cloud account.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCloudReauthModal(false)}
+                className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {cloudReauthError && (
+              <div className="rounded-2xl p-3 bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold">
+                {cloudReauthError}
+              </div>
+            )}
+
+            <form onSubmit={handleCloudReauthSyncSubmit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Password or Access Pass
+                </label>
+                <div className="relative">
+                  <input
+                    type={showCloudReauthPassword ? 'text' : 'password'}
+                    value={cloudReauthPassword}
+                    onChange={(e) => setCloudReauthPassword(e.target.value)}
+                    placeholder="Enter password to sync online"
+                    className="w-full pl-3.5 pr-20 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCloudReauthPassword((prev) => !prev)}
+                    aria-label={showCloudReauthPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-lavender-700 hover:bg-lavender-50 cursor-pointer"
+                  >
+                    {showCloudReauthPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showCloudReauthPassword ? 'Hide' : 'Show'}</span>
+                  </button>
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={cloudReauthLoading}
+                className="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-display font-extrabold text-xs sm:text-sm cursor-pointer"
+              >
+                {cloudReauthLoading ? 'Uploading...' : 'Verify & Upload Offline Logs →'}
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowCloudReauthModal(false);
+                void handleGoogleLogin();
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-cream hover:bg-lavender-50 border border-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span>🔵 Or Continue with Google to Upload</span>
+            </button>
           </div>
         </div>
       )}

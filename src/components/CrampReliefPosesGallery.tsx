@@ -921,7 +921,7 @@ export const CrampReliefPosesGallery: React.FC<CrampReliefPosesGalleryProps> = (
                   </div>
                   <div className="rounded-xl overflow-hidden aspect-video w-full max-w-3xl mx-auto bg-black border border-white/15">
                     <iframe
-                      src={`${CRAMP_RELIEF_EMBED_URL}&autoplay=1`}
+                      src={`${CRAMP_RELIEF_EMBED_URL}?autoplay=1&rel=0`}
                       title="Guided Yoga Poses to Relieve Period Cramps"
                       className="w-full h-full"
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"

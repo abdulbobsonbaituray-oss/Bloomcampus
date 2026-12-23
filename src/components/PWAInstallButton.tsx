@@ -92,15 +92,66 @@ export const PWAInstallButton: React.FC = () => {
   );
 };
 
-export const OfflineIndicator: React.FC = () => {
+interface OfflineIndicatorProps {
+  pendingSyncCount?: number;
+  isSyncing?: boolean;
+  needsCloudReauth?: boolean;
+  onRequestSync?: () => void;
+}
+
+export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
+  pendingSyncCount = 0,
+  isSyncing = false,
+  needsCloudReauth = false,
+  onRequestSync,
+}) => {
   const isOnline = useOnlineStatus();
 
-  if (isOnline) return null;
+  if (isOnline && pendingSyncCount <= 0 && !isSyncing) {
+    return null;
+  }
 
-  return (
-    <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg">
-      <WifiOff className="w-4 h-4" />
-      <span>Offline Mode — Your cycle data is saved privately on this device.</span>
-    </div>
-  );
+  if (!isOnline) {
+    return (
+      <div className="fixed bottom-20 sm:bottom-4 left-3 right-3 sm:right-auto sm:max-w-md z-40 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg no-print">
+        <WifiOff className="w-4 h-4 shrink-0" />
+        <span>
+          Offline Mode — Period dates &amp; logs save privately on this device
+          {pendingSyncCount > 0 ? ` (${pendingSyncCount} queued to upload when internet returns)` : ' and upload automatically when internet returns.'}
+        </span>
+      </div>
+    );
+  }
+
+  if (isSyncing) {
+    return (
+      <div className="fixed bottom-20 sm:bottom-4 left-3 right-3 sm:right-auto sm:max-w-md z-40 flex items-center gap-2 rounded-xl bg-lavender-700 px-3.5 py-2 text-xs font-bold text-white shadow-lg no-print">
+        <span className="h-2.5 w-2.5 rounded-full bg-white animate-pulse shrink-0" />
+        <span>Back online — Uploading {pendingSyncCount} offline log(s) to your account...</span>
+      </div>
+    );
+  }
+
+  if (pendingSyncCount > 0) {
+    return (
+      <div className="fixed bottom-20 sm:bottom-4 left-3 right-3 sm:right-auto sm:max-w-md z-40 flex items-center justify-between gap-2.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-lg no-print">
+        <span>
+          {needsCloudReauth
+            ? `Internet connected! Sign in once to upload ${pendingSyncCount} offline period log(s).`
+            : `${pendingSyncCount} offline log(s) ready to sync.`}
+        </span>
+        {onRequestSync && (
+          <button
+            type="button"
+            onClick={onRequestSync}
+            className="px-2.5 py-1 rounded-lg bg-white text-emerald-900 font-extrabold text-[11px] hover:bg-emerald-50 shrink-0 cursor-pointer"
+          >
+            Upload Now →
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return null;
 };

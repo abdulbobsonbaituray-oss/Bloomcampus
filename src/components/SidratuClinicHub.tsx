@@ -235,7 +235,7 @@ export const SidratuClinicHub: React.FC<SidratuClinicHubProps> = ({
       try {
         new Notification('📅 Sidratu Clinic Appointment Confirmed', {
           body: `${bookTreatment} booked for ${formatHumanDate(datePart)} at ${timePart} (101 Jomo Kenyatta Rd, Freetown).`,
-          icon: '/icons/icon-192x192.svg',
+          icon: '/icon.svg',
         });
       } catch {
         // ignore if unsupported in iframe
@@ -339,7 +339,13 @@ export const SidratuClinicHub: React.FC<SidratuClinicHubProps> = ({
         showToast('💬 Posted to the Campus & Sidratu Community Board!', 'success');
       }
     } catch {
-      showToast('Please sign in with a verified account to post on the Community Board.', 'warning');
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      showToast(
+        isOffline
+          ? 'Offline right now — reconnect to post on the Community Board.'
+          : 'Please sign in to your account to post on the Community Board.',
+        'warning'
+      );
     } finally {
       setSubmittingComment(false);
     }

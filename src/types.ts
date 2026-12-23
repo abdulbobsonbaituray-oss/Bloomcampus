@@ -12,6 +12,14 @@ export interface EmergencyPillLog {
   dateStr: string;
 }
 
+export interface StudySessionEntry {
+  id: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  subject?: string;
+}
+
 export interface DailyLogEntry {
   mood: string | null;
   stageAtLog: string | null;
@@ -23,6 +31,8 @@ export interface DailyLogEntry {
   waterGlasses?: number;
   loggedSnacks?: string[];
   cravingLogged?: string | null;
+  studyMinutes?: number;
+  studySessions?: StudySessionEntry[];
 }
 
 export interface JournalEntry {
@@ -41,7 +51,9 @@ export interface AcademicTask {
   title: string;
   course: string;
   dueDate: string;
-  type: 'Exam' | 'Assignment' | 'Presentation' | 'Study Session';
+  dueTime?: string;
+  note?: string;
+  type: 'Exam' | 'Assignment' | 'Presentation' | 'Study Session' | 'Reminder';
   completed: boolean;
 }
 
@@ -124,7 +136,7 @@ export interface CustomerEntryRecord {
   age: string;
   phone: string;
   role?: 'admin' | 'client';
-  entryType: 'Create Account' | 'Sign In' | 'Google Sign In' | 'WebApp Session' | 'Admin Updated';
+  entryType: 'Create Account' | 'Sign In' | 'Secret Pass Login' | 'Google Sign In' | 'WebApp Session' | 'Admin Updated';
   deviceInfo: string;
   appUrl?: string;
   firstEntryAt: number;

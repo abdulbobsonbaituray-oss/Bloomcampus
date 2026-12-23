@@ -8,7 +8,6 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   reload,
-  sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -25,10 +24,14 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   onSnapshot,
   orderBy,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   setDoc,
+  waitForPendingWrites,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -42,6 +45,7 @@ import {
   TherapySessionLog,
   UserData,
 } from './types';
+import { getOfflineVaultEntryByUid } from './utils/offlineSync';
 
 export const firebaseConfig = firebaseConfigJson;
 
@@ -56,9 +60,62 @@ if (typeof window !== 'undefined') {
   }
 }
 
+function createPersistentDb() {
+  if (typeof window === 'undefined') {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+}
+
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = createPersistentDb();
 export const googleProvider = new GoogleAuthProvider();
+
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const code = String((error as { code?: string })?.code || '').toLowerCase();
+  const msg = String(error instanceof Error ? error.message : error || '').toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('network-request-failed') ||
+    msg.includes('failed to get document because the client is offline') ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  );
+}
+
+export async function waitForFirestoreSync(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  try {
+    await waitForPendingWrites(db);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -134,8 +191,30 @@ export interface FirebaseAuthVerificationResult {
   user: FirebaseUser | null;
   emailVerified: boolean;
   verificationEmailSent: boolean;
+  usedSecretPass?: boolean;
+  createdAccount?: boolean;
   errorCode?: string;
   errorMessage?: string;
+}
+
+const secretPassAuthorizedUids = new Set<string>();
+
+export function grantSecretPassAuthorization(uid: string): void {
+  if (uid) {
+    secretPassAuthorizedUids.add(uid);
+  }
+}
+
+export function revokeSecretPassAuthorization(uid?: string): void {
+  if (uid) {
+    secretPassAuthorizedUids.delete(uid);
+  } else {
+    secretPassAuthorizedUids.clear();
+  }
+}
+
+export function isSecretPassAuthorized(uid?: string | null): boolean {
+  return Boolean(uid && secretPassAuthorizedUids.has(uid));
 }
 
 function toFirebaseAuthPassword(rawPassword: string): string {
@@ -322,19 +401,12 @@ export async function signUpWithEmailPasswordFirebase(
     if (displayName && displayName.trim()) {
       await updateProfile(cred.user, { displayName: displayName.trim() }).catch(() => {});
     }
-    let verificationSent = false;
-    try {
-      await sendEmailVerification(cred.user);
-      verificationSent = true;
-    } catch {
-      // ignore if throttled
-    }
     // Always sign out immediately after account creation so every user logs in via the Log In section
     await signOut(auth).catch(() => {});
     return {
       user: cred.user,
-      emailVerified: false,
-      verificationEmailSent: verificationSent,
+      emailVerified: Boolean(cred.user.emailVerified),
+      verificationEmailSent: false,
     };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
@@ -346,20 +418,11 @@ export async function signUpWithEmailPasswordFirebase(
         if (displayName && displayName.trim() && !signInCred.user.displayName) {
           await updateProfile(signInCred.user, { displayName: displayName.trim() }).catch(() => {});
         }
-        let verificationSent = false;
-        if (!signInCred.user.emailVerified) {
-          try {
-            await sendEmailVerification(signInCred.user);
-            verificationSent = true;
-          } catch {
-            // ignore if throttled
-          }
-        }
         await signOut(auth).catch(() => {});
         return {
           user: signInCred.user,
           emailVerified: Boolean(signInCred.user.emailVerified),
-          verificationEmailSent: verificationSent,
+          verificationEmailSent: false,
           errorCode: code,
         };
       } catch {
@@ -380,13 +443,6 @@ export async function signUpWithEmailPasswordFirebase(
       errorMessage: message,
     };
   }
-}
-
-export interface ResendVerificationResult {
-  sent: boolean;
-  alreadyVerified?: boolean;
-  throttled?: boolean;
-  errorMessage?: string;
 }
 
 export async function signInWithEmailPasswordFirebase(
@@ -403,18 +459,9 @@ export async function signInWithEmailPasswordFirebase(
     if (displayName && displayName.trim() && !cred.user.displayName) {
       await updateProfile(cred.user, { displayName: displayName.trim() }).catch(() => {});
     }
-    if (!cred.user.emailVerified) {
-      await signOut(auth).catch(() => {});
-      return {
-        user: cred.user,
-        emailVerified: false,
-        verificationEmailSent: false,
-        errorCode: 'auth/email-not-verified',
-      };
-    }
     return {
       user: cred.user,
-      emailVerified: true,
+      emailVerified: Boolean(cred.user.emailVerified),
       verificationEmailSent: false,
     };
   } catch (err: unknown) {
@@ -429,19 +476,11 @@ export async function signInWithEmailPasswordFirebase(
         if (displayName && displayName.trim()) {
           await updateProfile(created.user, { displayName: displayName.trim() }).catch(() => {});
         }
-        let verificationSent = false;
-        try {
-          await sendEmailVerification(created.user);
-          verificationSent = true;
-        } catch {
-          // ignore
-        }
-        await signOut(auth).catch(() => {});
         return {
           user: created.user,
-          emailVerified: false,
-          verificationEmailSent: verificationSent,
-          errorCode: 'auth/email-not-verified',
+          emailVerified: Boolean(created.user.emailVerified),
+          verificationEmailSent: false,
+          createdAccount: true,
         };
       } catch {
         return {
@@ -459,53 +498,6 @@ export async function signInWithEmailPasswordFirebase(
       verificationEmailSent: false,
       errorCode: code,
       errorMessage: message,
-    };
-  }
-}
-
-export async function resendVerificationEmailFirebase(
-  email: string,
-  password: string
-): Promise<ResendVerificationResult> {
-  const cleanEmail = email.trim().toLowerCase();
-  const fbPass = toFirebaseAuthPassword(password);
-  try {
-    const cred = await signInWithEmailAndPassword(auth, cleanEmail, fbPass);
-    try {
-      await reload(cred.user).catch(() => {});
-      if (cred.user.emailVerified) {
-        return { sent: false, alreadyVerified: true };
-      }
-      await sendEmailVerification(cred.user);
-      return { sent: true };
-    } catch (innerErr: unknown) {
-      const innerCode = (innerErr as { code?: string })?.code || '';
-      if (innerCode === 'auth/too-many-requests') {
-        return {
-          sent: false,
-          throttled: true,
-          errorMessage:
-            'A verification email was recently sent. Please check your inbox and spam folder or wait a minute before retrying.',
-        };
-      }
-      return {
-        sent: false,
-        errorMessage: 'Could not resend verification email right now. Please try again shortly.',
-      };
-    } finally {
-      await signOut(auth).catch(() => {});
-    }
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-      return {
-        sent: false,
-        errorMessage: 'Please enter your correct account password to resend the verification email.',
-      };
-    }
-    return {
-      sent: false,
-      errorMessage: 'Unable to resend verification email. Please verify your email and password.',
     };
   }
 }
@@ -530,7 +522,105 @@ export function subscribeToFirebaseAuth(
   return onAuthStateChanged(auth, onUserChanged);
 }
 
+export async function signInOrCreateWithSecretPasswordFirebase(
+  email: string,
+  secretPass: string,
+  displayName?: string
+): Promise<FirebaseAuthVerificationResult> {
+  const cleanEmail = email.trim().toLowerCase();
+  const trimmed = secretPass.trim();
+  const withoutDot = trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+  const withDot = trimmed.endsWith('.') ? trimmed : `${trimmed}.`;
+  const candidates = Array.from(new Set([trimmed, withoutDot, withDot].filter(Boolean)));
+
+  let lastErrCode = '';
+  let lastErrMessage = '';
+
+  for (const candidate of candidates) {
+    const fbPass = toFirebaseAuthPassword(candidate);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, fbPass);
+      await reload(cred.user).catch(() => {});
+      if (displayName && displayName.trim() && !cred.user.displayName) {
+        await updateProfile(cred.user, { displayName: displayName.trim() }).catch(() => {});
+      }
+      grantSecretPassAuthorization(cred.user.uid);
+      return {
+        user: cred.user,
+        emailVerified: Boolean(cred.user.emailVerified),
+        verificationEmailSent: false,
+        usedSecretPass: true,
+      };
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      const message = (err as { message?: string })?.message || '';
+      lastErrCode = code;
+      lastErrMessage = message;
+      if (code === 'auth/too-many-requests' || code === 'auth/invalid-email') {
+        return {
+          user: null,
+          emailVerified: false,
+          verificationEmailSent: false,
+          errorCode: code,
+          errorMessage: message,
+        };
+      }
+    }
+  }
+
+  // Try creating a fresh account directly when email does not exist yet
+  if (
+    lastErrCode === 'auth/user-not-found' ||
+    lastErrCode === 'auth/invalid-credential' ||
+    lastErrCode === 'auth/wrong-password'
+  ) {
+    try {
+      const fbPass = toFirebaseAuthPassword(trimmed);
+      const created = await createUserWithEmailAndPassword(auth, cleanEmail, fbPass);
+      if (displayName && displayName.trim()) {
+        await updateProfile(created.user, { displayName: displayName.trim() }).catch(() => {});
+      }
+      grantSecretPassAuthorization(created.user.uid);
+      return {
+        user: created.user,
+        emailVerified: Boolean(created.user.emailVerified),
+        verificationEmailSent: false,
+        usedSecretPass: true,
+        createdAccount: true,
+      };
+    } catch (createErr: unknown) {
+      const createCode = (createErr as { code?: string })?.code || '';
+      const createMessage = (createErr as { message?: string })?.message || '';
+      if (createCode === 'auth/email-already-in-use') {
+        return {
+          user: null,
+          emailVerified: false,
+          verificationEmailSent: false,
+          errorCode: 'auth/existing-account-protected',
+          errorMessage: createMessage,
+        };
+      }
+      return {
+        user: null,
+        emailVerified: false,
+        verificationEmailSent: false,
+        errorCode: createCode || lastErrCode,
+        errorMessage: createMessage || lastErrMessage,
+      };
+    }
+  }
+
+  return {
+    user: null,
+    emailVerified: false,
+    verificationEmailSent: false,
+    errorCode: lastErrCode,
+    errorMessage: lastErrMessage,
+  };
+}
+
 export async function signOutFirebase(): Promise<void> {
+  revokeSecretPassAuthorization();
   try {
     await signOut(auth);
   } catch {
@@ -619,6 +709,10 @@ function isCurrentUserVerified(): boolean {
   return Boolean(fbUser.emailVerified || isGoogle);
 }
 
+function isCurrentUserAuthorized(): boolean {
+  return Boolean(auth.currentUser);
+}
+
 function isCurrentUserOwnerAdmin(): boolean {
   const email = auth.currentUser?.email?.trim().toLowerCase();
   return Boolean(isCurrentUserVerified() && email === OWNER_ADMIN_EMAIL.toLowerCase());
@@ -680,16 +774,66 @@ export function sanitizeUserForFirestore(
   return cleanFirestorePayload(sanitized);
 }
 
-export async function loadUserDocByUid(uid: string): Promise<UserData | null> {
-  if (!uid || !isCurrentUserVerified()) return null;
+export async function loadUserDocFromServerByUid(uid: string): Promise<UserData | null> {
+  if (!uid || !isCurrentUserAuthorized()) return null;
   const path = `bloomcampus_users/${uid}`;
   try {
-    const snap = await getDoc(doc(db, 'bloomcampus_users', uid));
+    const snap = await getDocFromServer(doc(db, 'bloomcampus_users', uid));
     if (!snap.exists()) return null;
     const raw = snap.data() as Record<string, unknown>;
     lastKnownUserDocCache.set(uid, cleanFirestorePayload(raw));
     return normalizeLoadedUserDoc(uid, raw);
   } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      return loadUserDocByUid(uid);
+    }
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function loadUserDocByUid(
+  uid: string,
+  allowSecretPassProbe = false
+): Promise<UserData | null> {
+  if (!uid) return null;
+  const authorized = isCurrentUserAuthorized();
+  if (!authorized && !allowSecretPassProbe) return null;
+  const path = `bloomcampus_users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'bloomcampus_users', uid));
+    if (!snap.exists()) {
+      const offlineFallback = getOfflineVaultEntryByUid(uid);
+      if (offlineFallback?.userData && isFirestoreOfflineError(new Error('offline'))) {
+        return offlineFallback.userData;
+      }
+      return null;
+    }
+    const raw = snap.data() as Record<string, unknown>;
+    if (!authorized && allowSecretPassProbe) {
+      if (raw.usedFreeAccessPassword === true && raw.isVip === true) {
+        grantSecretPassAuthorization(uid);
+      } else {
+        return null;
+      }
+    }
+    lastKnownUserDocCache.set(uid, cleanFirestorePayload(raw));
+    return normalizeLoadedUserDoc(uid, raw);
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      const cachedRaw = lastKnownUserDocCache.get(uid);
+      if (cachedRaw) return normalizeLoadedUserDoc(uid, cachedRaw);
+      const offlineEntry = getOfflineVaultEntryByUid(uid);
+      if (offlineEntry?.userData) {
+        if (!authorized && allowSecretPassProbe && offlineEntry.hasSecretPass) {
+          grantSecretPassAuthorization(uid);
+        }
+        return offlineEntry.userData;
+      }
+      return null;
+    }
+    if (!authorized && allowSecretPassProbe) {
+      return null;
+    }
     handleFirestoreError(err, OperationType.GET, path);
   }
 }
@@ -712,12 +856,19 @@ export function subscribeToUserDocByUid(
   onUpdate: (user: UserData | null) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  if (!uid || !isCurrentUserVerified()) return () => {};
+  if (!uid || !isCurrentUserAuthorized()) return () => {};
   const path = `bloomcampus_users/${uid}`;
   return onSnapshot(
     doc(db, 'bloomcampus_users', uid),
     (snap) => {
       if (!snap.exists()) {
+        if (snap.metadata.fromCache) {
+          const offlineFallback = getOfflineVaultEntryByUid(uid);
+          if (offlineFallback?.userData) {
+            onUpdate(offlineFallback.userData);
+            return;
+          }
+        }
         lastKnownUserDocCache.delete(uid);
         onUpdate(null);
         return;
@@ -727,6 +878,7 @@ export function subscribeToUserDocByUid(
       onUpdate(normalizeLoadedUserDoc(uid, raw));
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       if (onError) onError(err);
       else handleFirestoreError(err, OperationType.GET, path);
     }
@@ -740,7 +892,7 @@ export async function saveUserDocByUid(
     action?: 'create' | 'normal' | 'pending_payment' | 'free_code' | 'admin';
   }
 ): Promise<void> {
-  if (!uid || !isCurrentUserVerified()) return;
+  if (!uid || !isCurrentUserAuthorized()) return;
   const path = `bloomcampus_users/${uid}`;
   const isAdminCaller = isCurrentUserOwnerAdmin();
   const payload = sanitizeUserForFirestore(uid, userData);
@@ -754,30 +906,53 @@ export async function saveUserDocByUid(
         lastKnownUserDocCache.set(uid, cleanFirestorePayload(existingRaw));
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.GET, path);
+      if (isFirestoreOfflineError(err)) {
+        const offlineFallback = getOfflineVaultEntryByUid(uid);
+        if (offlineFallback?.userData) {
+          existingRaw = cleanFirestorePayload(offlineFallback.userData) as unknown as Record<string, unknown>;
+        }
+      } else {
+        handleFirestoreError(err, OperationType.GET, path);
+      }
     }
   }
 
   if (!existingRaw) {
-    // CREATE path: obey isSafeSelfCreateUser when caller is non-admin client
+    // CREATE path: obey isSafeSelfCreateUser or isSafeSecretPassCreateUser when caller is non-admin client
     if (!isAdminCaller) {
       payload.role = 'client';
-      payload.isVip = false;
-      payload.usedFreeAccessPassword = false;
-      payload.subscriptionStatus = 'active';
-      const maxAllowedTrialEnd = Date.now() + 7 * 24 * 60 * 60 * 1000;
-      if (
-        typeof payload.subscriptionUntil !== 'number' ||
-        payload.subscriptionUntil > maxAllowedTrialEnd
-      ) {
-        payload.subscriptionUntil = maxAllowedTrialEnd;
+      if (options?.action === 'free_code' && payload.submittedFreeCode) {
+        payload.isVip = true;
+        payload.usedFreeAccessPassword = true;
+        payload.subscriptionStatus = 'free_password';
+        const maxOneMonthEnd = Date.now() + 30 * 24 * 60 * 60 * 1000;
+        payload.subscriptionUntil =
+          typeof payload.subscriptionUntil === 'number'
+            ? Math.min(payload.subscriptionUntil, maxOneMonthEnd)
+            : maxOneMonthEnd;
+        payload.paymentMethod = payload.paymentMethod || '1-Month Free Pass Code';
+      } else {
+        payload.isVip = false;
+        payload.usedFreeAccessPassword = false;
+        payload.subscriptionStatus = 'active';
+        const maxAllowedTrialEnd = Date.now() + 7 * 24 * 60 * 60 * 1000;
+        if (
+          typeof payload.subscriptionUntil !== 'number' ||
+          payload.subscriptionUntil > maxAllowedTrialEnd
+        ) {
+          payload.subscriptionUntil = maxAllowedTrialEnd;
+        }
+        delete payload.submittedFreeCode;
       }
-      delete payload.submittedFreeCode;
     }
     try {
       await setDoc(doc(db, 'bloomcampus_users', uid), payload);
       lastKnownUserDocCache.set(uid, cleanFirestorePayload(payload));
     } catch (err) {
+      if (isFirestoreOfflineError(err)) {
+        lastKnownUserDocCache.set(uid, cleanFirestorePayload(payload));
+        return;
+      }
       handleFirestoreError(err, OperationType.CREATE, path);
     }
     return;
@@ -807,6 +982,10 @@ export async function saveUserDocByUid(
         await setDoc(doc(db, 'bloomcampus_users', uid), merged);
         lastKnownUserDocCache.set(uid, cleanFirestorePayload(merged));
       } catch (err) {
+        if (isFirestoreOfflineError(err)) {
+          lastKnownUserDocCache.set(uid, cleanFirestorePayload(merged));
+          return;
+        }
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
       return;
@@ -831,6 +1010,10 @@ export async function saveUserDocByUid(
         await setDoc(doc(db, 'bloomcampus_users', uid), merged);
         lastKnownUserDocCache.set(uid, cleanFirestorePayload(merged));
       } catch (err) {
+        if (isFirestoreOfflineError(err)) {
+          lastKnownUserDocCache.set(uid, cleanFirestorePayload(merged));
+          return;
+        }
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
       return;
@@ -863,6 +1046,10 @@ export async function saveUserDocByUid(
     await setDoc(doc(db, 'bloomcampus_users', uid), payload);
     lastKnownUserDocCache.set(uid, cleanFirestorePayload(payload));
   } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      lastKnownUserDocCache.set(uid, cleanFirestorePayload(payload));
+      return;
+    }
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
@@ -872,7 +1059,7 @@ export async function logCustomerEntryToFirestore(
   entryType: CustomerEntryRecord['entryType'] = 'Sign In'
 ): Promise<void> {
   const uid = user.uid || auth.currentUser?.uid;
-  if (!uid || !isCurrentUserVerified()) return;
+  if (!uid || !isCurrentUserAuthorized()) return;
   const entryId = toSafeRuleId(`entry_${uid}_${Date.now()}`, 'entry');
   const path = `bloomcampus_entries/${entryId}`;
   const nowTs = Date.now();
@@ -898,6 +1085,7 @@ export async function logCustomerEntryToFirestore(
   try {
     await setDoc(doc(db, 'bloomcampus_entries', entryId), payload);
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
@@ -950,7 +1138,7 @@ export async function deleteUserFromFirestore(emailOrUid: string): Promise<void>
   if (!clean) return;
   markEmailDeletedLocally(clean);
 
-  if (!isCurrentUserVerified()) return;
+  if (!isCurrentUserAuthorized()) return;
 
   if (isCurrentUserOwnerAdmin()) {
     const path = 'bloomcampus_users';
@@ -1029,6 +1217,7 @@ export function subscribeToAllUsersFirestore(
       onUpdate(assignSequentialCustomerNumbers(rawMap));
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
@@ -1059,6 +1248,7 @@ export async function fetchAdminConfigFromFirestore(): Promise<AdminConfig | nul
     if (!snap.exists()) return null;
     return snap.data() as AdminConfig;
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return null;
     handleFirestoreError(err, OperationType.GET, path);
   }
 }
@@ -1076,6 +1266,7 @@ export function subscribeToAdminConfigFirestore(
       }
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       handleFirestoreError(err, OperationType.GET, path);
     }
   );
@@ -1083,7 +1274,7 @@ export function subscribeToAdminConfigFirestore(
 
 export async function syncSupportInquiryToFirestore(inq: SupportInquiry): Promise<void> {
   const uid = auth.currentUser?.uid;
-  if (!uid || !isCurrentUserVerified()) return;
+  if (!uid || !isCurrentUserAuthorized()) return;
   const safeId = toSafeRuleId(inq.id, 'inq');
   const path = `bloomcampus_inquiries/${safeId}`;
   const payload = cleanFirestorePayload({
@@ -1113,7 +1304,7 @@ export async function syncClientAppointmentToFirestore(
   explicitUid?: string
 ): Promise<void> {
   const uid = explicitUid || auth.currentUser?.uid;
-  if (!uid || !isCurrentUserVerified()) return;
+  if (!uid || !isCurrentUserAuthorized()) return;
   const safeId = toSafeRuleId(appointment.id, 'appt');
   const path = `bloomcampus_appointments/${safeId}`;
   const payload = cleanFirestorePayload({
@@ -1131,6 +1322,7 @@ export async function syncClientAppointmentToFirestore(
   try {
     await setDoc(doc(db, 'bloomcampus_appointments', safeId), payload);
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -1141,7 +1333,7 @@ export async function syncClientSkincareLogToFirestore(
   explicitUid?: string
 ): Promise<void> {
   const uid = explicitUid || auth.currentUser?.uid;
-  if (!uid || !isCurrentUserVerified()) return;
+  if (!uid || !isCurrentUserAuthorized()) return;
   const safeId = toSafeRuleId(log.id, 'skinlog');
   const path = `bloomcampus_skincare_logs/${safeId}`;
   const payload = cleanFirestorePayload({
@@ -1156,6 +1348,7 @@ export async function syncClientSkincareLogToFirestore(
   try {
     await setDoc(doc(db, 'bloomcampus_skincare_logs', safeId), payload);
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -1192,7 +1385,7 @@ export function subscribeToSupportInquiriesFirestore(
   onUpdate: (inquiries: SupportInquiry[]) => void
 ): () => void {
   const uid = auth.currentUser?.uid;
-  if (!uid || !isCurrentUserVerified()) return () => {};
+  if (!uid || !isCurrentUserAuthorized()) return () => {};
   const path = 'bloomcampus_inquiries';
   const q = isCurrentUserOwnerAdmin()
     ? query(collection(db, 'bloomcampus_inquiries'), orderBy('createdAt', 'desc'))
@@ -1212,6 +1405,7 @@ export function subscribeToSupportInquiriesFirestore(
       onUpdate(list.slice(0, 200));
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
@@ -1230,7 +1424,7 @@ export interface CommunityCommentRecord {
 export function subscribeToCommunityCommentsFirestore(
   onUpdate: (comments: CommunityCommentRecord[]) => void
 ): () => void {
-  if (!isCurrentUserVerified()) return () => {};
+  if (!isCurrentUserAuthorized()) return () => {};
   const path = 'bloomcampus_comments';
   const q = query(collection(db, 'bloomcampus_comments'), orderBy('createdAt', 'desc'));
   return onSnapshot(
@@ -1246,6 +1440,7 @@ export function subscribeToCommunityCommentsFirestore(
       onUpdate(list.slice(0, 100));
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
@@ -1258,7 +1453,7 @@ export async function postCommunityCommentToFirestore(comment: {
   treatmentTag?: string;
 }): Promise<CommunityCommentRecord | null> {
   const uid = auth.currentUser?.uid;
-  if (!uid || !isCurrentUserVerified()) return null;
+  if (!uid || !isCurrentUserAuthorized()) return null;
   const safeId = toSafeRuleId(`cmt_${uid}_${Date.now()}`, 'cmt');
   const path = `bloomcampus_comments/${safeId}`;
   const payload: CommunityCommentRecord = {
@@ -1279,7 +1474,7 @@ export async function postCommunityCommentToFirestore(comment: {
 }
 
 export async function fetchSingleUserFromFirestore(uidOrEmail: string): Promise<UserData | null> {
-  if (!isCurrentUserVerified()) return null;
+  if (!isCurrentUserAuthorized()) return null;
   if (auth.currentUser && (uidOrEmail === auth.currentUser.uid || uidOrEmail.trim().toLowerCase() === auth.currentUser.email?.trim().toLowerCase())) {
     return loadUserDocByUid(auth.currentUser.uid);
   }

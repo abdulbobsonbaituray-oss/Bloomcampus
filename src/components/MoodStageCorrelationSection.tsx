@@ -961,8 +961,8 @@ export const MoodStageCorrelationSection: React.FC<MoodStageCorrelationSectionPr
               </span>
             </div>
 
-            <div className="h-64 sm:h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-64 sm:h-72 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={240}>
                 {visualMode === 'symptoms' ? (
                   <BarChart
                     data={correlationData.chartRows}

@@ -16,6 +16,7 @@ import {
   formatDateISO,
   formatHumanDate,
 } from '../utils/cycleEngine';
+import { StudyTrackerWidget } from './StudyTrackerWidget';
 
 interface StudyExamSyncPlannerProps {
   userData: UserData;
@@ -39,6 +40,7 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
     return formatDateISO(nextWeek);
   });
   const [taskType, setTaskType] = useState<AcademicTask['type']>('Exam');
+  const [showAddTaskForm, setShowAddTaskForm] = useState<boolean>(false);
   const [showTasksList, setShowTasksList] = useState<boolean>(false);
 
   const [aiPlanLoading, setAiPlanLoading] = useState(false);
@@ -97,7 +99,7 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
         symptoms: [],
       };
       const upcomingList = (userData.academicTasks || [])
-        .filter((t) => !t.completed)
+        .filter((t) => !t.completed && t.type !== 'Reminder')
         .map((t) => `${t.title} (${t.dueDate})`)
         .join(', ');
 
@@ -161,7 +163,15 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
   };
 
   return (
-    <section className="bg-white rounded-3xl shadow-sm border border-lavender-200 p-5 sm:p-6 space-y-5">
+    <div className="space-y-5">
+      <StudyTrackerWidget
+        userData={userData}
+        selectedDateStr={selectedDateStr}
+        onUpdateUser={onUpdateUser}
+        showToast={showToast}
+      />
+
+      <section className="bg-white rounded-3xl shadow-sm border border-lavender-200 p-5 sm:p-6 space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <span className="text-xs font-bold uppercase tracking-wider text-lavender-700">
@@ -204,11 +214,30 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
         </div>
       )}
 
-      {/* Add Exam / Assignment Form */}
-      <form
-        onSubmit={handleAddTask}
-        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 bg-cream p-4 rounded-2xl border border-slate-200/80"
-      >
+      {/* Collapsible Add Exam / Assignment Form (Minimized by default) */}
+      <div className="rounded-2xl border border-lavender-200 bg-cream/60 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAddTaskForm((prev) => !prev)}
+          aria-expanded={showAddTaskForm}
+          className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-lavender-50/70 transition-colors cursor-pointer"
+        >
+          <span className="text-xs font-extrabold text-slate-800 inline-flex items-center gap-1.5">
+            <Plus className="w-4 h-4 text-lavender-700" />
+            <span>Add Exam, Assignment or Study Task</span>
+          </span>
+          {showAddTaskForm ? (
+            <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
+          )}
+        </button>
+
+        {showAddTaskForm && (
+          <form
+            onSubmit={handleAddTask}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 bg-white p-4 border-t border-lavender-200/80"
+          >
         <div className="lg:col-span-4">
           <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
             Exam / Assignment Title
@@ -268,7 +297,9 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
             <span>Add</span>
           </button>
         </div>
-      </form>
+          </form>
+        )}
+      </div>
 
       {/* Collapsible Saved Exams & Assignments List */}
       <div className="rounded-2xl border border-slate-200 bg-cream/60 overflow-hidden">
@@ -279,7 +310,7 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
           className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-lavender-50/70 transition-colors cursor-pointer"
         >
           <span className="text-xs font-extrabold text-slate-800 tabular-nums">
-            Saved Exams &amp; Assignments ({(userData.academicTasks || []).length})
+            Saved Exams &amp; Assignments ({(userData.academicTasks || []).filter((t) => t.type !== 'Reminder').length})
           </span>
           {showTasksList ? (
             <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" />
@@ -291,12 +322,14 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
         {showTasksList && (
           <div className="px-4 pb-4 pt-2 border-t border-slate-200/80 bg-white">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {(userData.academicTasks || []).length === 0 ? (
+              {(userData.academicTasks || []).filter((t) => t.type !== 'Reminder').length === 0 ? (
                 <div className="md:col-span-2 text-xs text-slate-500 italic p-4 rounded-2xl bg-cream border border-slate-200/70">
                   No upcoming exams or assignments added yet. Add a deadline above to see which cycle stage it lands on!
                 </div>
               ) : (
-                (userData.academicTasks || []).map((task) => {
+                (userData.academicTasks || [])
+                  .filter((t) => t.type !== 'Reminder')
+                  .map((task) => {
                   const { actionAdvice } = getStageCoachingForTask(task.dueDate);
                   return (
                     <div
@@ -355,5 +388,6 @@ export const StudyExamSyncPlanner: React.FC<StudyExamSyncPlannerProps> = ({
         )}
       </div>
     </section>
+    </div>
   );
 };

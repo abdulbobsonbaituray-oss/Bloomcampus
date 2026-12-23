@@ -228,14 +228,14 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
               };
             } else if (isPeakOvulation) {
               cellStyle =
-                'bg-sage-600 text-white font-bold border-2 border-sage-800 shadow-2xs';
+                'bg-sage-600 text-white font-bold border-2 border-sage-800 shadow-2xs z-[1]';
               markerBadge = {
                 text: '⭐ Peak Ovulation',
                 className: 'bg-white/20 text-white border border-white/30',
               };
             } else if (isOvulationWindow) {
               cellStyle =
-                'bg-sage-100/90 text-sage-900 border-2 border-sage-500/80 font-semibold';
+                'bg-sage-100/90 text-sage-900 border-2 border-sage-500/80 font-semibold z-[1]';
               markerBadge = {
                 text: '🌸 Fertile Window',
                 className: 'bg-sage-200 text-sage-900',
@@ -259,14 +259,26 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
                 key={dStr}
                 type="button"
                 onClick={() => onSelectDate(dStr)}
-                className={`${
+                className={`relative ${
                   compact ? 'h-16 p-1.5 rounded-xl' : 'h-24 sm:h-28 p-2 rounded-2xl'
                 } flex flex-col justify-between text-left transition-all cursor-pointer tabular-nums ${cellStyle} ${
-                  isSelected ? 'ring-2 ring-slate-900 ring-offset-1 scale-[1.01]' : ''
+                  isSelected ? 'ring-2 ring-slate-900 ring-offset-1 scale-[1.01] z-10' : ''
                 }`}
               >
-                {/* Top Row: Day Number + Cycle Day */}
-                <div className="w-full flex items-center justify-between gap-1">
+                {/* Pulsing ambient glow layer for predicted ovulation & fertile windows */}
+                {(isPeakOvulation || isOvulationWindow) && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 rounded-[inherit] ${
+                      isPeakOvulation
+                        ? 'calendar-peak-ovulation-glow'
+                        : 'calendar-fertile-window-glow'
+                    }`}
+                  />
+                )}
+
+                {/* Top Row: Day Number + Cycle Day + Ovulation Pulse Beacon */}
+                <div className="relative z-[1] w-full flex items-center justify-between gap-1">
                   <span
                     className={`text-xs sm:text-sm font-extrabold leading-none ${
                       isToday && !isLoggedPeriod && !isPeakOvulation
@@ -276,15 +288,41 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
                   >
                     {day}
                   </span>
-                  {dayMetrics.cycleDay > 0 && (
-                    <span
-                      className={`text-[9px] font-mono font-bold ${
-                        isLoggedPeriod || isPeakOvulation ? 'text-white/85' : 'text-slate-400'
-                      }`}
-                    >
-                      D{dayMetrics.cycleDay}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1">
+                    {(isPeakOvulation || isOvulationWindow) && (
+                      <span
+                        aria-hidden="true"
+                        className="relative inline-flex items-center justify-center w-2 h-2 shrink-0"
+                        title={
+                          isPeakOvulation
+                            ? 'Predicted Peak Ovulation'
+                            : 'Predicted Fertile Window'
+                        }
+                      >
+                        <span
+                          className={`absolute inset-0 rounded-full calendar-ovulation-beacon-halo ${
+                            isPeakOvulation ? 'bg-gold-300' : 'bg-sage-500'
+                          }`}
+                        />
+                        <span
+                          className={`relative w-1.5 h-1.5 rounded-full calendar-ovulation-beacon ${
+                            isPeakOvulation
+                              ? 'bg-gold-300 shadow-[0_0_6px_rgba(229,193,88,0.95)]'
+                              : 'bg-sage-600 shadow-[0_0_5px_rgba(59,122,87,0.8)]'
+                          }`}
+                        />
+                      </span>
+                    )}
+                    {dayMetrics.cycleDay > 0 && (
+                      <span
+                        className={`text-[9px] font-mono font-bold ${
+                          isLoggedPeriod || isPeakOvulation ? 'text-white/85' : 'text-slate-400'
+                        }`}
+                      >
+                        D{dayMetrics.cycleDay}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Middle Row: Color-Coded Window Marker */}
@@ -453,11 +491,15 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
                   <span>🩸 Predicted Period Window</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3.5 h-3.5 rounded-md bg-sage-600 inline-block" />
+                  <span className="relative w-3.5 h-3.5 rounded-md bg-sage-600 inline-flex items-center justify-center calendar-peak-ovulation-glow">
+                    <span className="w-1.5 h-1.5 rounded-full bg-gold-300 calendar-ovulation-beacon" />
+                  </span>
                   <span>⭐ Peak Ovulation Date</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3.5 h-3.5 rounded-md bg-sage-100 border-2 border-sage-500 inline-block" />
+                  <span className="relative w-3.5 h-3.5 rounded-md bg-sage-100 border-2 border-sage-500 inline-flex items-center justify-center calendar-fertile-window-glow">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sage-600 calendar-ovulation-beacon" />
+                  </span>
                   <span>🌸 Fertile Ovulation Window</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">

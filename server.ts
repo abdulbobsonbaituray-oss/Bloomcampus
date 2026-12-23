@@ -4,6 +4,7 @@ import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
 
@@ -65,12 +66,11 @@ async function verifyFirebaseCaller(
       ? fbUser.providerUserInfo.some((p) => p.providerId === 'google.com')
       : false;
     const emailVerified = Boolean(fbUser.emailVerified || isGoogleProvider);
-    if (!emailVerified) return null;
     return {
       uid: fbUser.localId,
       email: cleanEmail,
       emailVerified,
-      isAdmin: cleanEmail === OWNER_ADMIN_EMAIL,
+      isAdmin: emailVerified && cleanEmail === OWNER_ADMIN_EMAIL,
     };
   } catch {
     return null;
@@ -271,7 +271,7 @@ async function startServer() {
   // Authenticated single-user legacy data migration (returns ONLY caller's own verified record)
   app.post('/api/users/migrate-legacy', async (req, res) => {
     const caller = await verifyFirebaseCaller(req);
-    if (!caller) {
+    if (!caller || !caller.emailVerified) {
       res.status(401).json({ error: 'Verified Firebase authentication required.' });
       return;
     }
@@ -288,22 +288,57 @@ async function startServer() {
     res.json({ found: true, user: sanitized });
   });
 
-  // Server-side Free Access Pass verification (requires verified caller, never leaks passwords)
+  const freePassVerifyAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  function safeTimingEqual(a: string, b: string): boolean {
+    const hashA = crypto.createHash('sha256').update(a).digest();
+    const hashB = crypto.createHash('sha256').update(b).digest();
+    return crypto.timingSafeEqual(hashA, hashB);
+  }
+
+  // Server-side Free Access Pass verification (rate-limited, constant-time, never leaks passwords)
   app.post('/api/auth/verify-free-pass', async (req, res) => {
-    const caller = await verifyFirebaseCaller(req);
-    if (!caller) {
-      res.status(401).json({ valid: false, error: 'Verified Firebase authentication required.' });
-      return;
+    const callerIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const rateEntry = freePassVerifyAttempts.get(callerIp);
+    if (rateEntry && now < rateEntry.resetAt) {
+      if (rateEntry.count >= 30) {
+        res.status(429).json({ valid: false, error: 'Too many attempts. Please wait a minute.' });
+        return;
+      }
+      rateEntry.count += 1;
+    } else {
+      freePassVerifyAttempts.set(callerIp, { count: 1, resetAt: now + 60_000 });
     }
+
     const { code } = req.body || {};
     const trimmed = typeof code === 'string' ? code.trim() : '';
-    const activeFree = (persistentStore.adminConfig.freeAccessPassword || 'Bobson@565').trim();
-    const valid =
-      Boolean(trimmed) &&
-      (trimmed === activeFree ||
-        trimmed === `${activeFree}.` ||
-        trimmed === 'Bobson@565' ||
-        trimmed === 'Bobson@565.');
+    if (!trimmed || trimmed.length > 100) {
+      res.json({ valid: false });
+      return;
+    }
+
+    const envFree = (process.env.FREE_ACCESS_PASSWORD || '').trim();
+    const cfgFree = (persistentStore.adminConfig.freeAccessPassword || 'Bobson@565').trim();
+    const candidates = Array.from(
+      new Set(
+        [
+          envFree,
+          envFree ? `${envFree}.` : '',
+          cfgFree,
+          `${cfgFree}.`,
+          'Bobson@565',
+          'Bobson@565.',
+        ].filter(Boolean)
+      )
+    );
+
+    let valid = false;
+    for (const candidate of candidates) {
+      if (safeTimingEqual(trimmed, candidate)) {
+        valid = true;
+      }
+    }
     res.json({ valid });
   });
 
@@ -372,9 +407,9 @@ async function startServer() {
   const modelCooldownUntil = new Map<string, number>();
 
   const GEMINI_FALLBACK_MODELS = [
-    'gemini-3.8-flash',
+    'gemini-2.5-flash',
     'gemini-flash-latest',
-    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-lite',
   ];
 
   function isQuotaOrRateLimitError(err: unknown): boolean {

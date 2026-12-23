@@ -33,7 +33,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         const errText = String(parsed.error || '');
         if (/permission|insufficient/i.test(errText)) {
           isPermissionError = true;
-          message = `Access denied for ${op} on ${path || 'your private record'}. Please verify your email and sign in with the account that owns this data.`;
+          message = `Access denied for ${op} on ${path || 'your private record'}. Please sign in with the account that owns this data.`;
         } else {
           message = `Unable to complete ${op} (${errText || 'network/data error'}).`;
         }

@@ -11,6 +11,7 @@ import {
   Upload,
   Database,
   Calendar,
+  ChevronDown,
 } from 'lucide-react';
 import { CycleMetrics, JournalEntry, StageKey, UserData } from '../types';
 import { PHASE_ADVISOR_DATA, MOOD_CATEGORIES } from '../constants';
@@ -104,7 +105,15 @@ export const CycleJournalPromptsSection: React.FC<CycleJournalPromptsSectionProp
   const [filterStage, setFilterStage] = useState<StageKey | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [autoSavedAt, setAutoSavedAt] = useState<string | null>(null);
+  const [showPromptEditor, setShowPromptEditor] = useState<boolean>(false);
   const [showSavedReflections, setShowSavedReflections] = useState<boolean>(false);
+  const [showPosesGallery, setShowPosesGallery] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (editingEntryId) {
+      setShowPromptEditor(true);
+    }
+  }, [editingEntryId]);
 
   // Sync prompt stage when selectedDateStr / active stage changes (unless editing a specific entry)
   useEffect(() => {
@@ -317,63 +326,73 @@ export const CycleJournalPromptsSection: React.FC<CycleJournalPromptsSectionProp
   const activeStageStyle = STAGE_BADGE_STYLES[promptStage];
 
   return (
-    <section className="bg-white rounded-3xl shadow-xs border-2 border-lavender-200 p-5 sm:p-6">
-      {/* Top Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-5">
-        <div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-lavender-700 mb-1">
-            <BookHeart className="w-4 h-4 text-rose-600" />
-            <span>Cycle-Synced Self-Awareness &amp; Persistent Memory</span>
+    <section className="bg-white rounded-3xl shadow-xs border-2 border-lavender-200 p-4 sm:p-5 space-y-3">
+      {/* Minimized-by-default Daily Prompt Editor Accordion */}
+      <div className="rounded-2xl border border-lavender-200 bg-cream/60 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowPromptEditor((prev) => !prev)}
+          aria-expanded={showPromptEditor}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-lavender-50/70 transition-colors cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-lavender-700">
+              <BookHeart className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+              <span>Daily Journal Prompt · {activeStageStyle.emoji} {activeStageStyle.label}</span>
+            </div>
+            <div className="font-display font-extrabold text-sm sm:text-base text-slate-900 truncate">
+              Write Today&apos;s Cycle Reflection
+            </div>
           </div>
-          <h2 className="text-xl sm:text-2xl font-extrabold text-slate-800">
-            Daily Cycle Stage Journal Prompts
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Reflect on daily questions tailored to your hormonal phase — every reflection, mood, symptom, and period you enter is automatically remembered in your personal vault.
-          </p>
-        </div>
+          <ChevronDown
+            className={`w-4 h-4 text-slate-600 shrink-0 transition-transform ${
+              showPromptEditor ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
 
-        {/* Stage Selector Pills for Prompts */}
-        <div className="flex flex-wrap items-center gap-1.5 bg-cream p-1.5 rounded-2xl border border-slate-200/80 self-start lg:self-auto">
-          {STAGE_ORDER.map((stKey) => {
-            const st = STAGE_BADGE_STYLES[stKey];
-            const isSelected = promptStage === stKey;
-            const isCurrentCycleStage = metrics.stageKey === stKey;
-            return (
-              <button
-                key={stKey}
-                type="button"
-                onClick={() => {
-                  setEditingEntryId(null);
-                  setPromptStage(stKey);
-                  setPromptIndex(0);
-                }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
-                  isSelected
-                    ? 'bg-lavender-700 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-lavender-50'
-                }`}
-              >
-                <span>{st.emoji}</span>
-                <span>{st.label}</span>
-                {isCurrentCycleStage && (
-                  <span
-                    className={`text-[9px] px-1.5 py-0.2 rounded-full font-extrabold ${
-                      isSelected ? 'bg-white/25 text-white' : 'bg-lavender-100 text-lavender-800'
+        {showPromptEditor && (
+          <div className="p-4 border-t border-lavender-200 bg-white space-y-4">
+            {/* Stage Selector Pills for Prompts */}
+            <div className="flex flex-wrap items-center gap-1.5 bg-cream p-1.5 rounded-2xl border border-slate-200/80">
+              {STAGE_ORDER.map((stKey) => {
+                const st = STAGE_BADGE_STYLES[stKey];
+                const isSelected = promptStage === stKey;
+                const isCurrentCycleStage = metrics.stageKey === stKey;
+                return (
+                  <button
+                    key={stKey}
+                    type="button"
+                    onClick={() => {
+                      setEditingEntryId(null);
+                      setPromptStage(stKey);
+                      setPromptIndex(0);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                      isSelected
+                        ? 'bg-lavender-700 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-lavender-50'
                     }`}
                   >
-                    Now
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                    <span>{st.emoji}</span>
+                    <span>{st.label}</span>
+                    {isCurrentCycleStage && (
+                      <span
+                        className={`text-[9px] px-1.5 py-0.2 rounded-full font-extrabold ${
+                          isSelected ? 'bg-white/25 text-white' : 'bg-lavender-100 text-lavender-800'
+                        }`}
+                      >
+                        Now
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
       {/* Main Prompt & Reflection Card */}
       <div
-        className={`rounded-2xl bg-gradient-to-br ${activeStageStyle.accentBg} border-2 ${activeStageStyle.cardBorder} p-4 sm:p-5 mb-5 shadow-xs`}
+        className={`rounded-2xl bg-gradient-to-br ${activeStageStyle.accentBg} border-2 ${activeStageStyle.cardBorder} p-4 sm:p-5 shadow-xs`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -496,6 +515,9 @@ export const CycleJournalPromptsSection: React.FC<CycleJournalPromptsSectionProp
             </div>
           </div>
         </div>
+      </div>
+          </div>
+        )}
       </div>
 
       {/* BIG BUTTON: Saved Reflections & Self-Awareness */}
@@ -753,17 +775,44 @@ export const CycleJournalPromptsSection: React.FC<CycleJournalPromptsSectionProp
         </div>
       )}
 
-      {/* PROMINENT VISUAL GALLERY UNDER SAVED REFLECTIONS & SELF-AWARENESS: POSES TO RELIEVE CRAMPS */}
-      <CrampReliefPosesGallery
-        onLogCrampReliefSession={(poseName) => {
-          showToast(
-            `🧘‍♀️ Completed ${poseName}! Gentle cramp-relief stretching recorded for ${formatShortMonthDay(
-              selectedDateStr
-            )}.`,
-            'success'
-          );
-        }}
-      />
+      {/* Minimized-by-default Cramp Relief Poses Gallery */}
+      <div className="rounded-2xl border border-sage-200 bg-sage-50/60 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowPosesGallery((prev) => !prev)}
+          aria-expanded={showPosesGallery}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-sage-100/70 transition-colors cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="text-[10px] font-extrabold uppercase tracking-wider text-sage-700">
+              Guided Stretching &amp; Breathwork
+            </div>
+            <div className="font-display font-extrabold text-sm sm:text-base text-slate-900 truncate">
+              🧘‍♀️ Poses to Relieve Cramps
+            </div>
+          </div>
+          <ChevronDown
+            className={`w-4 h-4 text-slate-600 shrink-0 transition-transform ${
+              showPosesGallery ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {showPosesGallery && (
+          <div className="p-3 sm:p-4 border-t border-sage-200 bg-white">
+            <CrampReliefPosesGallery
+              onLogCrampReliefSession={(poseName) => {
+                showToast(
+                  `🧘‍♀️ Completed ${poseName}! Gentle cramp-relief stretching recorded for ${formatShortMonthDay(
+                    selectedDateStr
+                  )}.`,
+                  'success'
+                );
+              }}
+            />
+          </div>
+        )}
+      </div>
     </section>
   );
 };

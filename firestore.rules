@@ -38,7 +38,11 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isVerified() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAuthorizedUser() {
+      return isSignedIn();
     }
 
     function isValidRole(data) {
@@ -109,13 +113,32 @@ service cloud.firestore {
         && (!('subscriptionUntil' in data) || data.subscriptionUntil == null || (data.subscriptionUntil is number && data.subscriptionUntil <= request.time.toMillis() + 691200000));
     }
 
+    function isSafeSecretPassCreateUser(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && (!('role' in data) || data.role == 'client')
+        && data.isVip == true
+        && data.usedFreeAccessPassword == true
+        && data.subscriptionStatus == 'free_password'
+        && ('submittedFreeCode' in data)
+        && matchesActiveFreeCode(data.submittedFreeCode)
+        && data.subscriptionUntil is number
+        && data.subscriptionUntil <= request.time.toMillis() + 2678400000;
+    }
+
     function matchesActiveFreeCode(code) {
       return code is string && code.size() >= 3 && (
         (exists(/databases/$(database)/documents/bloomcampus_config/settings)
           && get(/databases/$(database)/documents/bloomcampus_config/settings).data.freeAccessPassword is string
-          && code == get(/databases/$(database)/documents/bloomcampus_config/settings).data.freeAccessPassword)
+          && (code == get(/databases/$(database)/documents/bloomcampus_config/settings).data.freeAccessPassword
+              || code == get(/databases/$(database)/documents/bloomcampus_config/settings).data.freeAccessPassword + '.'))
         || code == 'Bobson@565'
+        || code == 'Bobson@565.'
       );
+    }
+
+    function isAuthorizedUserOwnerUpdate(userId) {
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isSafeSelfUpdateUser(data, prev, userId) {
@@ -307,7 +330,7 @@ service cloud.firestore {
 
     // Trusted Admin UID registry
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && (isAdmin() || isOwner(adminUid));
+      allow get: if isValidId(adminUid) && (isAdmin() || (isVerified() && request.auth.uid == adminUid));
       allow list: if isAdmin();
       allow create, update: if isAdmin() && isValidId(adminUid) && isValidAdminRecord(incoming(), adminUid);
       allow delete: if isAdmin() && isValidId(adminUid);
@@ -315,54 +338,58 @@ service cloud.firestore {
 
     // Private per-user account & health logs (strictly isolated to owner or verified Admin)
     match /bloomcampus_users/{userId} {
-      allow get: if isValidUserDocId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isValidUserDocId(userId) && (isAdmin() || isOwner(userId));
       allow list: if isAdmin();
       allow create: if isValidUserDocId(userId)
         && isValidBloomCampusUser(incoming())
-        && (isAdmin() || (isOwner(userId) && isSafeSelfCreateUser(incoming(), userId)));
+        && (
+          isAdmin()
+          || (isOwner(userId) && isSafeSelfCreateUser(incoming(), userId))
+          || isSafeSecretPassCreateUser(incoming(), userId)
+        );
       allow update: if isValidUserDocId(userId)
         && isValidBloomCampusUser(incoming())
-        && (isAdmin() || (isOwner(userId) && isSafeSelfUpdateUser(incoming(), existing(), userId)));
+        && (isAdmin() || (isAuthorizedUserOwnerUpdate(userId) && isSafeSelfUpdateUser(incoming(), existing(), userId)));
       allow delete: if isValidUserDocId(userId) && (isAdmin() || isOwner(userId));
     }
 
     // Individual sign-in audit entries isolated by userId
     match /bloomcampus_entries/{entryId} {
-      allow get: if isValidId(entryId) && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(entryId) && (isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid);
       allow create: if isValidId(entryId)
         && isValidCustomerEntry(incoming())
-        && (isAdmin() || (isVerified() && incoming().userId == request.auth.uid));
+        && (isAdmin() || (isAuthorizedUser() && incoming().userId == request.auth.uid));
       allow update: if isAdmin() && isValidId(entryId) && isValidCustomerEntry(incoming());
       allow delete: if isAdmin() && isValidId(entryId);
     }
 
     // Client appointments at Sidratu Beauty Therapy Skin Care isolated by userId
     match /bloomcampus_appointments/{appointmentId} {
-      allow get: if isValidId(appointmentId) && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(appointmentId) && (isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid);
       allow create: if isValidId(appointmentId)
         && isValidSidratuAppointment(incoming())
-        && (isAdmin() || (isVerified() && incoming().userId == request.auth.uid));
+        && (isAdmin() || (isAuthorizedUser() && incoming().userId == request.auth.uid));
       allow update: if isValidId(appointmentId)
         && isValidSidratuAppointment(incoming())
-        && (isAdmin() || (isVerified() && existing().userId == request.auth.uid && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt));
+        && (isAdmin() || (isAuthorizedUser() && existing().userId == request.auth.uid && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt));
       allow delete: if isValidId(appointmentId)
-        && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthorizedUser() && existing().userId == request.auth.uid));
     }
 
     // Client skincare therapy logs isolated by userId
     match /bloomcampus_skincare_logs/{logId} {
-      allow get: if isValidId(logId) && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(logId) && (isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid);
       allow create: if isValidId(logId)
         && isValidSidratuSkincareLog(incoming())
-        && (isAdmin() || (isVerified() && incoming().userId == request.auth.uid));
+        && (isAdmin() || (isAuthorizedUser() && incoming().userId == request.auth.uid));
       allow update: if isValidId(logId)
         && isValidSidratuSkincareLog(incoming())
-        && (isAdmin() || (isVerified() && existing().userId == request.auth.uid && incoming().userId == existing().userId));
+        && (isAdmin() || (isAuthorizedUser() && existing().userId == request.auth.uid && incoming().userId == existing().userId));
       allow delete: if isValidId(logId)
-        && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthorizedUser() && existing().userId == request.auth.uid));
     }
 
     // Owner Admin & Co-Admin settings (Admin only)
@@ -375,29 +402,29 @@ service cloud.firestore {
 
     // Payment & support inquiries isolated by userId
     match /bloomcampus_inquiries/{inquiryId} {
-      allow get: if isValidId(inquiryId) && (isAdmin() || (isVerified() && resource.data.userId == request.auth.uid));
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(inquiryId) && (isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isAuthorizedUser() && resource.data.userId == request.auth.uid);
       allow create: if isValidId(inquiryId)
         && isValidSupportInquiry(incoming())
-        && (isAdmin() || (isVerified() && incoming().userId == request.auth.uid));
+        && (isAdmin() || (isAuthorizedUser() && incoming().userId == request.auth.uid));
       allow update: if isAdmin() && isValidId(inquiryId) && isValidSupportInquiry(incoming());
       allow delete: if isAdmin() && isValidId(inquiryId);
     }
 
-    // Community board comments (no PII, verified auth required)
+    // Community board comments (no PII, authorized auth required)
     match /bloomcampus_comments/{commentId} {
-      allow get: if isVerified() && isValidId(commentId);
-      allow list: if isVerified() && resource.data.commentText is string && resource.data.userName is string;
-      allow create: if isVerified()
+      allow get: if isAuthorizedUser() && isValidId(commentId);
+      allow list: if isAuthorizedUser() && resource.data.commentText is string && resource.data.userName is string;
+      allow create: if isAuthorizedUser()
         && isValidId(commentId)
         && isValidCommunityComment(incoming())
         && incoming().userId == request.auth.uid;
-      allow update: if isVerified()
+      allow update: if isAuthorizedUser()
         && isValidId(commentId)
         && isValidCommunityComment(incoming())
         && (isAdmin() || (existing().userId == request.auth.uid && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt));
       allow delete: if isValidId(commentId)
-        && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthorizedUser() && existing().userId == request.auth.uid));
     }
   }
 }
