@@ -11,6 +11,9 @@ import {
   Trash2,
   ChevronDown,
   ChevronUp,
+  Bell,
+  BellOff,
+  CalendarClock,
 } from 'lucide-react';
 import {
   CycleMetrics,
@@ -85,6 +88,10 @@ export const SidratuClinicHub: React.FC<SidratuClinicHubProps> = ({
     return `${y}-${m}-${d}T11:00`;
   });
   const [bookNotes, setBookNotes] = useState('');
+  const [reschedulingId, setReschedulingId] = useState<string | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('11:00');
+  const remindedIdsRef = useRef<Set<string>>(new Set());
 
   // Community Board State
   const [comments, setComments] = useState<CommunityComment[]>([]);
@@ -255,6 +262,109 @@ export const SidratuClinicHub: React.FC<SidratuClinicHubProps> = ({
     }));
     showToast('Appointment cancelled.', 'info');
   };
+
+  const handleToggleAppointmentReminder = (id: string) => {
+    const target = (userData.appointments || []).find((a) => a.id === id);
+    if (!target) return;
+    const nextEnabled = target.reminderEnabled === false;
+    const updatedAppt: SidratuAppointment = { ...target, reminderEnabled: nextEnabled };
+    onUpdateUser((prev) => ({
+      ...prev,
+      appointments: (prev.appointments || []).map((a) => (a.id === id ? updatedAppt : a)),
+    }));
+    if (userData.email) {
+      syncClientAppointmentToFirestore(
+        userData.email,
+        userData.name || 'Client',
+        updatedAppt,
+        userData.uid
+      ).catch(() => {});
+    }
+    showToast(
+      nextEnabled ? 'Reminder enabled for this visit.' : 'Reminder muted for this visit.',
+      'info'
+    );
+  };
+
+  const startRescheduleAppointment = (appt: SidratuAppointment) => {
+    setReschedulingId(appt.id);
+    setRescheduleDate(appt.requestedDate);
+    // Convert "11:00 AM" / "2:30 PM" to 24h HH:mm for <input type="time">
+    const match = String(appt.requestedTime || '').match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (match) {
+      let hh = Number(match[1]);
+      const mm = match[2];
+      const mer = match[3].toUpperCase();
+      if (mer === 'PM' && hh < 12) hh += 12;
+      if (mer === 'AM' && hh === 12) hh = 0;
+      setRescheduleTime(`${String(hh).padStart(2, '0')}:${mm}`);
+    } else {
+      setRescheduleTime('11:00');
+    }
+    setActiveSidratuSection('booking');
+    setShowAppointmentsList(true);
+  };
+
+  const handleSaveReschedule = (appt: SidratuAppointment) => {
+    if (!rescheduleDate || !rescheduleTime) {
+      showToast('Please select a valid new date and time.', 'warning');
+      return;
+    }
+    const [hhRaw, mmRaw] = rescheduleTime.split(':').map(Number);
+    if (Number.isNaN(hhRaw) || Number.isNaN(mmRaw) || hhRaw < 9 || hhRaw > 19 || (hhRaw === 19 && mmRaw > 30)) {
+      showToast('Please choose a clinic time between 9:00 AM and 7:30 PM.', 'warning');
+      return;
+    }
+    const temp = new Date(`${rescheduleDate}T${rescheduleTime}:00`);
+    const formattedTime = temp.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const updatedAppt: SidratuAppointment = {
+      ...appt,
+      requestedDate: rescheduleDate,
+      requestedTime: formattedTime,
+      rescheduledAt: new Date().toISOString(),
+    };
+    onUpdateUser((prev) => ({
+      ...prev,
+      appointments: (prev.appointments || []).map((a) => (a.id === appt.id ? updatedAppt : a)),
+    }));
+    if (userData.email) {
+      syncClientAppointmentToFirestore(
+        userData.email,
+        userData.name || 'Client',
+        updatedAppt,
+        userData.uid
+      ).catch(() => {});
+    }
+    remindedIdsRef.current.delete(appt.id);
+    setReschedulingId(null);
+    showToast(
+      `Rescheduled ${appt.treatmentType} to ${formatHumanDate(rescheduleDate)} at ${formattedTime}.`,
+      'success'
+    );
+  };
+
+  // Compute upcoming visits within 48 hours for gentle in-app reminder banner
+  const todayIso = formatDateISO(new Date());
+  const tomorrowIso = formatDateISO(new Date(Date.now() + 86400000));
+  const upcomingAppointments = (userData.appointments || []).filter(
+    (a) =>
+      a.reminderEnabled !== false &&
+      (a.requestedDate === todayIso || a.requestedDate === tomorrowIso)
+  );
+
+  useEffect(() => {
+    if (userData.appointmentRemindersEnabled === false) return;
+    const dueToday = upcomingAppointments.find(
+      (a) => a.requestedDate === todayIso && !remindedIdsRef.current.has(a.id)
+    );
+    if (dueToday) {
+      remindedIdsRef.current.add(dueToday.id);
+      showToast(
+        `Reminder: ${dueToday.treatmentType} at Sidratu Clinic today at ${dueToday.requestedTime}.`,
+        'info'
+      );
+    }
+  }, [upcomingAppointments, todayIso, userData.appointmentRemindersEnabled, showToast]);
 
   const scrollToNewAppointment = (suggestedTreatment?: string) => {
     if (suggestedTreatment) {
@@ -740,6 +850,31 @@ export const SidratuClinicHub: React.FC<SidratuClinicHubProps> = ({
             </p>
           </div>
 
+          {upcomingAppointments.length > 0 && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-start gap-2 text-amber-950">
+                <Bell className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-extrabold">
+                    Upcoming Visit Reminder:{' '}
+                    {upcomingAppointments[0].requestedDate === todayIso ? 'Today' : 'Tomorrow'} at{' '}
+                    {upcomingAppointments[0].requestedTime}
+                  </div>
+                  <div className="text-[11px] text-amber-900">
+                    {upcomingAppointments[0].treatmentType}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => startRescheduleAppointment(upcomingAppointments[0])}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-extrabold text-[11px] cursor-pointer"
+              >
+                Reschedule
+              </button>
+            </div>
+          )}
+
           <form
             onSubmit={handleBookAppointment}
             className="space-y-3 bg-gradient-to-br from-[#3B0944]/5 to-[#C81D77]/5 p-4 rounded-2xl border border-[#C81D77]/20"
@@ -820,32 +955,100 @@ export const SidratuClinicHub: React.FC<SidratuClinicHubProps> = ({
                     No upcoming appointments booked yet. Use the scheduler above to book your visit!
                   </div>
                 ) : (
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {(userData.appointments || []).map((appt) => (
-                      <div
-                        key={appt.id}
-                        className="bg-cream rounded-2xl p-3 border border-slate-200/80 flex items-start justify-between gap-2 text-xs"
-                      >
-                        <div>
-                          <div className="font-bold text-slate-900">{appt.treatmentType}</div>
-                          <div className="text-slate-600 font-mono tabular-nums mt-0.5">
-                            {formatHumanDate(appt.requestedDate)} at {appt.requestedTime} ·{' '}
-                            <span className="text-sage-800 font-bold">{appt.status}</span>
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {(userData.appointments || []).map((appt) => {
+                      const isEditing = reschedulingId === appt.id;
+                      const reminderOn = appt.reminderEnabled !== false;
+                      return (
+                        <div
+                          key={appt.id}
+                          className="bg-cream rounded-2xl p-3 border border-slate-200/80 space-y-2 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate">{appt.treatmentType}</div>
+                              <div className="text-slate-600 font-mono tabular-nums mt-0.5 text-[11px]">
+                                {formatHumanDate(appt.requestedDate)} at {appt.requestedTime} ·{' '}
+                                <span className="text-sage-800 font-bold">{appt.status}</span>
+                                {appt.rescheduledAt ? ' · Rescheduled' : ''}
+                              </div>
+                              {appt.notes && (
+                                <div className="text-slate-500 mt-1 italic">"{appt.notes}"</div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleAppointmentReminder(appt.id)}
+                                className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                                  reminderOn
+                                    ? 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                                    : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600'
+                                }`}
+                                title={reminderOn ? 'Mute reminder' : 'Enable reminder'}
+                              >
+                                {reminderOn ? (
+                                  <Bell className="w-3.5 h-3.5" />
+                                ) : (
+                                  <BellOff className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  isEditing
+                                    ? setReschedulingId(null)
+                                    : startRescheduleAppointment(appt)
+                                }
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-lavender-700 hover:bg-lavender-50 cursor-pointer"
+                                title="Reschedule appointment"
+                              >
+                                <CalendarClock className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelAppointment(appt.id)}
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title="Cancel appointment"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                          {appt.notes && (
-                            <div className="text-slate-500 mt-1 italic">"{appt.notes}"</div>
+
+                          {isEditing && (
+                            <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
+                              <input
+                                type="date"
+                                value={rescheduleDate}
+                                onChange={(e) => setRescheduleDate(e.target.value)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold"
+                              />
+                              <input
+                                type="time"
+                                value={rescheduleTime}
+                                onChange={(e) => setRescheduleTime(e.target.value)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSaveReschedule(appt)}
+                                className="px-3 py-1.5 rounded-lg bg-lavender-700 hover:bg-lavender-800 text-white font-extrabold text-[11px] cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setReschedulingId(null)}
+                                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 font-bold text-[11px] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCancelAppointment(appt.id)}
-                          className="text-slate-400 hover:text-rose-600 p-1"
-                          title="Cancel appointment"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

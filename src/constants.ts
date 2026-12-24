@@ -11,9 +11,9 @@ export const STORAGE_LMP_MEMORY_KEY = 'bloomcampus_lmp_memory_v1';
 export const STORAGE_HIDE_GUIDE_KEY = 'bloomcampus_hide_quick_guide_v1';
 
 export const OWNER_ADMIN_EMAIL = 'abdulbobsonbaituray@gmail.com';
-export const DEFAULT_ADMIN_PASSWORD = '@Haizen565.';
-export const DEFAULT_FREE_ACCESS_PASSWORD = '@Haizen565.';
-export const SECRET_VIP_PASSWORDS = ['@Haizen565.', '@Haizen565', 'Bobson@565', 'Bobson@565.'];
+export const DEFAULT_ADMIN_PASSWORD = '';
+export const DEFAULT_FREE_ACCESS_PASSWORD = '';
+export const SECRET_VIP_PASSWORDS: string[] = [];
 export const FREE_TRIAL_DAYS = 7; // 1 Week Free Access
 
 export const CREATOR_NAME = 'ABDUL BOBSON TURAY';
@@ -174,6 +174,62 @@ export const HABIT_ITEMS = [
   { id: 'Moved My Body',       emoji: '🏃‍♀️' },
   { id: 'Ate Something Green', emoji: '🥦' },
 ];
+
+export interface PhaseColorToken {
+  hex: string;
+  rgb: string;
+  glow: string;
+  softBg: string;
+  borderHex: string;
+  textClass: string;
+  dotClass: string;
+  pdfRgb: [number, number, number];
+}
+
+export const PHASE_COLOR_TOKENS: Record<StageKey, PhaseColorToken> = {
+  MENSTRUATION: {
+    hex: '#FF5C7A',
+    rgb: '255, 92, 122',
+    glow: 'rgba(255, 92, 122, 0.45)',
+    softBg: '#FFF1F3',
+    borderHex: '#FB7185',
+    textClass: 'text-rose-700',
+    dotClass: 'bg-rose-500',
+    pdfRgb: [232, 93, 117],
+  },
+  FOLLICULAR: {
+    hex: '#4ADE80',
+    rgb: '74, 222, 128',
+    glow: 'rgba(74, 222, 128, 0.42)',
+    softBg: '#ECFDF5',
+    borderHex: '#34D399',
+    textClass: 'text-emerald-700',
+    dotClass: 'bg-emerald-500',
+    pdfRgb: [16, 185, 129],
+  },
+  OVULATION: {
+    hex: '#FBBF24',
+    rgb: '251, 191, 36',
+    glow: 'rgba(251, 191, 36, 0.44)',
+    softBg: '#FFFBEB',
+    borderHex: '#F59E0B',
+    textClass: 'text-amber-700',
+    dotClass: 'bg-amber-400',
+    pdfRgb: [245, 158, 11],
+  },
+  LUTEAL: {
+    hex: '#A78BFA',
+    rgb: '167, 139, 250',
+    glow: 'rgba(167, 139, 250, 0.44)',
+    softBg: '#F5F3FF',
+    borderHex: '#8B5CF6',
+    textClass: 'text-violet-700',
+    dotClass: 'bg-violet-400',
+    pdfRgb: [139, 92, 246],
+  },
+};
+
+export const PHASE_ORDER_KEYS: StageKey[] = ['MENSTRUATION', 'FOLLICULAR', 'OVULATION', 'LUTEAL'];
 
 export const PHASE_ADVISOR_DATA: Record<
   StageKey,

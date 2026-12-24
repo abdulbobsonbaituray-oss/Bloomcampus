@@ -73,6 +73,8 @@ export interface SidratuAppointment {
   notes?: string;
   status: 'Pending' | 'Confirmed';
   createdAt: string;
+  reminderEnabled?: boolean;
+  rescheduledAt?: string;
 }
 
 export interface PaymentHistoryItem {

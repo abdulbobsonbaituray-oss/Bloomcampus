@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   Calendar as CalendarIcon,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Circle,
   Clock,
   Plus,
   Trash2,
@@ -31,6 +33,7 @@ interface StudyCalendarModalProps {
   initialDateStr: string;
   onAddSession: (dateStr: string, session: StudySessionEntry) => void;
   onDeleteSession: (dateStr: string, sessionId: string) => void;
+  onToggleReminder?: (reminderId: string) => void;
 }
 
 const MONTH_NAMES = [
@@ -57,6 +60,7 @@ export const StudyCalendarModal: React.FC<StudyCalendarModalProps> = ({
   initialDateStr,
   onAddSession,
   onDeleteSession,
+  onToggleReminder,
 }) => {
   const todayISO = getLockedTodayISO();
   const initialDate = useMemo(() => {
@@ -102,9 +106,28 @@ export const StudyCalendarModal: React.FC<StudyCalendarModalProps> = ({
   const firstDayIdx = new Date(viewYear, viewMonth, 1).getDay();
   const totalDays = new Date(viewYear, viewMonth + 1, 0).getDate();
 
+  const remindersByDate = useMemo(() => {
+    const map = new Map<string, NonNullable<UserData['academicTasks']>>();
+    for (const task of userData.academicTasks || []) {
+      if (task?.type === 'Reminder' && task.dueDate) {
+        const list = map.get(task.dueDate) || [];
+        list.push(task);
+        map.set(task.dueDate, list);
+      }
+    }
+    return map;
+  }, [userData.academicTasks]);
+
   const activeEntry = userData.dailyLogs?.[activeDateStr];
   const activeMinutes = getDayStudyMinutes(activeEntry);
   const activeSessions = getDayStudySessions(activeEntry);
+  const activeRemindersForDay = useMemo(
+    () =>
+      (remindersByDate.get(activeDateStr) || []).slice().sort((a, b) =>
+        (a.dueTime || '99:99').localeCompare(b.dueTime || '99:99')
+      ),
+    [remindersByDate, activeDateStr]
+  );
   const activeIsFuture = isFutureDateISO(activeDateStr, todayISO);
 
   if (!isOpen) return null;
@@ -227,6 +250,10 @@ export const StudyCalendarModal: React.FC<StudyCalendarModalProps> = ({
                 <span className="w-3 h-3 rounded-sm bg-white border border-slate-200 inline-block" />
                 Upcoming
               </span>
+              <span className="inline-flex items-center gap-1.5 text-amber-800">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
+                Reminder
+              </span>
             </div>
           </div>
 
@@ -277,6 +304,9 @@ export const StudyCalendarModal: React.FC<StudyCalendarModalProps> = ({
                   const isToday = dStr === todayISO;
                   const isSelected = dStr === activeDateStr;
                   const isPastOrToday = dStr <= todayISO;
+                  const dayReminders = remindersByDate.get(dStr) || [];
+                  const hasPendingReminder = dayReminders.some((r) => !r.completed);
+                  const hasAnyReminder = dayReminders.length > 0;
 
                   let tileClass =
                     'bg-white border border-slate-200/80 text-slate-500 hover:bg-lavender-50/40';
@@ -304,13 +334,29 @@ export const StudyCalendarModal: React.FC<StudyCalendarModalProps> = ({
                           : ''
                       }`}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-extrabold leading-none">{day}</span>
-                        {isStudied ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />
-                        ) : isPastOrToday ? (
-                          <XCircle className="w-3 h-3 text-rose-400 shrink-0" />
-                        ) : null}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {hasAnyReminder && (
+                            <span
+                              title={`${dayReminders.length} reminder(s)`}
+                              className={`w-2 h-2 rounded-full ${
+                                hasPendingReminder
+                                  ? isStudied
+                                    ? 'bg-gold-300 ring-1 ring-white/70'
+                                    : 'bg-amber-500'
+                                  : isStudied
+                                  ? 'bg-white/50'
+                                  : 'bg-slate-300'
+                              }`}
+                            />
+                          )}
+                          {isStudied ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />
+                          ) : isPastOrToday ? (
+                            <XCircle className="w-3 h-3 text-rose-400 shrink-0" />
+                          ) : null}
+                        </div>
                       </div>
 
                       <div className="text-[10px] font-mono font-bold truncate leading-tight">
@@ -391,6 +437,53 @@ export const StudyCalendarModal: React.FC<StudyCalendarModalProps> = ({
                     ))
                   )}
                 </div>
+
+                {/* Reminders for this day */}
+                {activeRemindersForDay.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
+                      <Bell className="w-3 h-3 text-amber-600" />
+                      <span>Reminders ({activeRemindersForDay.length})</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                      {activeRemindersForDay.map((rem) => (
+                        <div
+                          key={rem.id}
+                          className={`rounded-xl border px-2.5 py-2 flex items-start gap-2 text-xs ${
+                            rem.completed
+                              ? 'bg-slate-50 border-slate-200 text-slate-500'
+                              : 'bg-amber-50/80 border-amber-200 text-amber-950'
+                          }`}
+                        >
+                          {onToggleReminder && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleReminder(rem.id)}
+                              aria-label={rem.completed ? 'Mark reminder active' : 'Mark reminder done'}
+                              className="mt-0.5 shrink-0 cursor-pointer"
+                            >
+                              {rem.completed ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-sage-600" />
+                              ) : (
+                                <Circle className="w-3.5 h-3.5 text-amber-600" />
+                              )}
+                            </button>
+                          )}
+                          <div className="min-w-0">
+                            <div className={`font-bold truncate ${rem.completed ? 'line-through' : ''}`}>
+                              {rem.title}
+                            </div>
+                            {rem.dueTime && (
+                              <div className="font-mono text-[10px] text-amber-800">
+                                {rem.dueTime}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Add session directly inside popup */}

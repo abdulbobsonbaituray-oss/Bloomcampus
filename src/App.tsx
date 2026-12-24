@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -59,6 +59,7 @@ import {
   SYMPTOM_ITEMS,
 } from './constants';
 import {
+  analyzeSixMonthCycleInsights,
   calculateCycleMetrics,
   createDefaultUserObject,
   diffDays,
@@ -128,17 +129,41 @@ import { CycleInsightsPanel } from './components/CycleInsightsPanel';
 import { FullScreenCalendarModal } from './components/FullScreenCalendarModal';
 import { CycleJournalPromptsSection } from './components/CycleJournalPromptsSection';
 import { BadgesMilestonesSection } from './components/BadgesMilestonesSection';
-import { BioscienceReproductiveEducationCenter } from './components/BioscienceReproductiveEducationCenter';
 import { MythBusterQuizSection } from './components/MythBusterQuizSection';
-import { CycleTrendsSection } from './components/CycleTrendsSection';
 import { HydrationTrackerWidget } from './components/HydrationTrackerWidget';
 import { NutritionCravingSupportCard } from './components/NutritionCravingSupportCard';
-import { MoodStageCorrelationSection } from './components/MoodStageCorrelationSection';
-import { StudyExamSyncPlanner } from './components/StudyExamSyncPlanner';
-import { SidratuClinicHub } from './components/SidratuClinicHub';
-import { OwnerAdminDashboard } from './components/OwnerAdminDashboard';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { CycleDisruptorsGuide } from './components/CycleDisruptorsGuide';
+import { CompactPhaseLegend, CurrentPhaseFadeBar } from './components/CurrentPhaseFadeBar';
+
+const BioscienceReproductiveEducationCenter = lazy(() =>
+  import('./components/BioscienceReproductiveEducationCenter').then((m) => ({
+    default: m.BioscienceReproductiveEducationCenter,
+  }))
+);
+const CycleTrendsSection = lazy(() =>
+  import('./components/CycleTrendsSection').then((m) => ({ default: m.CycleTrendsSection }))
+);
+const MoodStageCorrelationSection = lazy(() =>
+  import('./components/MoodStageCorrelationSection').then((m) => ({
+    default: m.MoodStageCorrelationSection,
+  }))
+);
+const StudyExamSyncPlanner = lazy(() =>
+  import('./components/StudyExamSyncPlanner').then((m) => ({ default: m.StudyExamSyncPlanner }))
+);
+const SidratuClinicHub = lazy(() =>
+  import('./components/SidratuClinicHub').then((m) => ({ default: m.SidratuClinicHub }))
+);
+const OwnerAdminDashboard = lazy(() =>
+  import('./components/OwnerAdminDashboard').then((m) => ({ default: m.OwnerAdminDashboard }))
+);
+
+const LazyViewFallback: React.FC<{ label?: string }> = ({ label = 'Loading section...' }) => (
+  <div className="rounded-3xl bg-white border border-lavender-200 p-8 text-center text-xs font-bold text-lavender-700 shadow-xs">
+    {label}
+  </div>
+);
 import {
   GmailComposeRequest,
   GmailSendConfirmModal,
@@ -1125,6 +1150,46 @@ export default function App() {
     () => calculateCycleMetrics(currentUser, selectedDateStr),
     [currentUser, selectedDateStr]
   );
+
+  const sixMonthInsights = useMemo(
+    () => analyzeSixMonthCycleInsights(currentUser, lockedTodayISO),
+    [currentUser, lockedTodayISO]
+  );
+
+  const dailyLogStreak = useMemo(() => {
+    const logs = currentUser?.dailyLogs || {};
+    const hasEntry = (iso: string) => {
+      const e = logs[iso];
+      if (!e) return false;
+      return Boolean(
+        e.mood ||
+          (Array.isArray(e.symptoms) && e.symptoms.length > 0) ||
+          (Array.isArray(e.habits) && e.habits.length > 0) ||
+          (typeof e.notes === 'string' && e.notes.trim().length > 0)
+      );
+    };
+    let cursor = lockedTodayISO;
+    if (!hasEntry(cursor)) {
+      const y = new Date(`${lockedTodayISO}T12:00:00`);
+      y.setDate(y.getDate() - 1);
+      const yIso = `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(
+        y.getDate()
+      ).padStart(2, '0')}`;
+      if (!hasEntry(yIso)) return 0;
+      cursor = yIso;
+    }
+    let streak = 0;
+    for (let i = 0; i < 180; i++) {
+      if (!hasEntry(cursor)) break;
+      streak += 1;
+      const d = new Date(`${cursor}T12:00:00`);
+      d.setDate(d.getDate() - 1);
+      cursor = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+    }
+    return streak;
+  }, [currentUser?.dailyLogs, lockedTodayISO]);
 
   const trialStatus = useMemo(() => getTrialStatus(currentUser), [currentUser]);
 
@@ -2241,6 +2306,7 @@ export default function App() {
   if (isAdminSession && currentEmail === OWNER_ADMIN_EMAIL.toLowerCase()) {
     return (
       <div className="min-h-screen bg-cream">
+        <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-lavender-700">Loading Owner Admin Console...</div>}>
         <OwnerAdminDashboard
           usersMap={usersMap}
           adminConfig={adminConfig}
@@ -2432,6 +2498,7 @@ export default function App() {
           }}
           showToast={showToast}
         />
+        </Suspense>
         {toast && (
           <div className="fixed top-4 right-4 z-50 px-4 py-3 rounded-2xl bg-slate-900 text-white text-xs font-bold shadow-xl border border-gold-500">
             {toast.message}
@@ -3001,7 +3068,7 @@ export default function App() {
               className={`rounded-3xl bg-gradient-to-br ${currentStageInfo.bannerGradient} text-white p-5 sm:p-6 shadow-md border border-white/15`}
             >
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                <div className="space-y-1.5">
+                <div className="space-y-2 flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-white/90">
                     <span>{formatLockedTodayHuman()}</span>
                     {todayMetrics.wasAutoRolledOver && (
@@ -3010,19 +3077,29 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <h2 className="font-display font-extrabold text-2xl sm:text-3xl flex items-center gap-2">
-                    <span>{todayMetrics.hasLoggedPeriods ? currentStageInfo.emoji : '🩸'}</span>
-                    <span>
-                      {todayMetrics.hasLoggedPeriods && todayMetrics.cycleDay > 0
-                        ? `Day ${todayMetrics.cycleDay}: ${currentStageInfo.everydayName}`
-                        : 'Log Your Last Period to Start'}
-                    </span>
-                  </h2>
-                  <p className="text-xs sm:text-sm text-white/90 max-w-xl">
-                    {todayMetrics.hasLoggedPeriods
-                      ? currentStageInfo.everydaySummary
-                      : 'No period dates have been logged yet. Enter your last period start date below — BloomCampus never invents or guesses unlogged cycle data.'}
-                  </p>
+                  {todayMetrics.hasLoggedPeriods && todayMetrics.cycleDay > 0 ? (
+                    <>
+                      <div className="space-y-2">
+                        <div className="font-display font-extrabold text-2xl sm:text-3xl text-white leading-tight tabular-nums">
+                          Day {todayMetrics.cycleDay}
+                        </div>
+                        <CurrentPhaseFadeBar metrics={todayMetrics} />
+                      </div>
+                      <p className="text-xs sm:text-sm text-white/90 max-w-xl">
+                        {currentStageInfo.everydaySummary}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <h2 className="font-display font-extrabold text-2xl sm:text-3xl flex items-center gap-2">
+                        <span>🩸</span>
+                        <span>Log Your Last Period to Start</span>
+                      </h2>
+                      <p className="text-xs sm:text-sm text-white/90 max-w-xl">
+                        No period dates have been logged yet. Enter your last period start date below — BloomCampus never invents or guesses unlogged cycle data.
+                      </p>
+                    </>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap sm:flex-col items-stretch sm:items-end gap-2 shrink-0">
@@ -3540,32 +3617,34 @@ export default function App() {
         {/* TAB 2: DAILY LOG ("Daily Log")                                       */}
         {/* =================================================================== */}
         {activeSection === 'checkin' && (
-          <div className="space-y-4">
-            {/* Date Picker Header */}
-            <div className="rounded-2xl bg-white border border-lavender-200 p-3.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
-              <div>
-                <div className="text-xs font-extrabold text-lavender-900">
-                  Logging For: {formatHumanDate(selectedDateStr)}{' '}
+          <div className="space-y-3 sm:space-y-4">
+            {/* Compact Date Picker Header */}
+            <div className="rounded-2xl bg-white border border-lavender-200 p-3 sm:p-3.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-lavender-900 truncate">
+                  {formatHumanDate(selectedDateStr)}{' '}
                   {selectedMetrics.hasLoggedPeriods && selectedMetrics.cycleDay > 0
-                    ? `(Day ${selectedMetrics.cycleDay} · ${PHASE_ADVISOR_DATA[selectedMetrics.stageKey].everydayName})`
-                    : '(Period not logged for this date)'}
+                    ? `· Day ${selectedMetrics.cycleDay} (${PHASE_ADVISOR_DATA[selectedMetrics.stageKey].shortName})`
+                    : '· Period not logged'}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Daily moods &amp; cramps automatically build your Doctor Summary and Trends charts.
+                  {dailyLogStreak > 0
+                    ? `🔥 ${dailyLogStreak}-day check-in streak · Auto-updates Doctor PDF`
+                    : 'Log today to start your daily check-in streak'}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <input
                   type="date"
                   value={selectedDateStr}
                   onChange={(e) => setSelectedDateStr(e.target.value || lockedTodayISO)}
-                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold"
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold"
                 />
                 {selectedDateStr !== lockedTodayISO && (
                   <button
                     type="button"
                     onClick={() => setSelectedDateStr(lockedTodayISO)}
-                    className="px-3 py-1.5 rounded-xl bg-lavender-100 hover:bg-lavender-200 text-lavender-900 text-xs font-extrabold cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-xl bg-lavender-100 hover:bg-lavender-200 text-lavender-900 text-xs font-extrabold cursor-pointer"
                   >
                     Today
                   </button>
@@ -3574,44 +3653,120 @@ export default function App() {
             </div>
 
             {/* 3-Button Segmented Bar */}
-            <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white border border-lavender-200 shadow-2xs">
+            <div className="grid grid-cols-3 gap-1 p-1 sm:p-1.5 rounded-2xl bg-white border border-lavender-200 shadow-2xs">
               <button
                 type="button"
                 onClick={() => setCheckinSubTab('mood')}
-                className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                className={`py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-sm font-extrabold transition-all cursor-pointer truncate ${
                   checkinSubTab === 'mood'
                     ? 'bg-lavender-700 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-cream'
                 }`}
               >
-                😊 Mood &amp; Symptoms
+                😊 Mood
               </button>
               <button
                 type="button"
                 onClick={() => setCheckinSubTab('journal')}
-                className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                className={`py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-sm font-extrabold transition-all cursor-pointer truncate ${
                   checkinSubTab === 'journal'
                     ? 'bg-rose-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-cream'
                 }`}
               >
-                📓 Journal &amp; Poses
+                📓 Journal
               </button>
               <button
                 type="button"
                 onClick={() => setCheckinSubTab('badges')}
-                className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                className={`py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-sm font-extrabold transition-all cursor-pointer truncate ${
                   checkinSubTab === 'badges'
                     ? 'bg-amber-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-cream'
                 }`}
               >
-                🏅 Badges &amp; Streaks
+                🏅 Streaks
               </button>
             </div>
 
             {checkinSubTab === 'mood' && (
-              <div className="space-y-4">
+              <div className="space-y-2.5 sm:space-y-3.5">
+                {/* One-Tap Quick Check-In Presets + Day Summary */}
+                <section className="rounded-2xl bg-white border border-lavender-200 p-3 sm:p-3.5 space-y-2.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-lavender-800">
+                      Quick One-Tap Check-In
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px] font-bold text-slate-600 tabular-nums">
+                      <span>{selectedDayLog.mood ? `Mood: ${selectedDayLog.mood}` : 'No mood'}</span>
+                      <span>·</span>
+                      <span>{selectedDayLog.symptoms.length} sym</span>
+                      <span>·</span>
+                      <span>{selectedDayLog.habits.length} habits</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        {
+                          label: '⚡ Good Day',
+                          mood: 'Energized',
+                          addSymptoms: [] as string[],
+                          addHabits: ['Hydrated'],
+                        },
+                        {
+                          label: '🌿 Calm Day',
+                          mood: 'Calm',
+                          addSymptoms: [] as string[],
+                          addHabits: ['Slept 7+ Hours'],
+                        },
+                        {
+                          label: '🌸 Mild Cramps',
+                          mood: 'Fatigued',
+                          addSymptoms: ['Mild Cramps', 'Bloating'],
+                          addHabits: [],
+                        },
+                        {
+                          label: '🤕 Headache',
+                          mood: 'Fatigued',
+                          addSymptoms: ['Headache'],
+                          addHabits: [],
+                        },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          updateDailyLogForDate(selectedDateStr, (curr) => {
+                            const nextSymptoms = Array.from(
+                              new Set([...curr.symptoms, ...preset.addSymptoms])
+                            );
+                            const nextIntensity = { ...(curr.intensity || {}) };
+                            preset.addSymptoms.forEach((s) => {
+                              if (!nextIntensity[s]) nextIntensity[s] = 1;
+                            });
+                            const nextHabits = Array.from(
+                              new Set([...curr.habits, ...preset.addHabits])
+                            );
+                            return {
+                              ...curr,
+                              mood: preset.mood,
+                              symptoms: nextSymptoms,
+                              intensity: nextIntensity,
+                              habits: nextHabits,
+                            };
+                          });
+                          showToast(`Logged preset: ${preset.label}`, 'success');
+                        }}
+                        className="px-2.5 py-2 rounded-xl bg-cream hover:bg-lavender-50 border border-slate-200 hover:border-lavender-300 text-[11px] font-extrabold text-slate-800 text-center transition-colors cursor-pointer active:scale-95"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
                 {/* Slim Pill Link */}
                 <button
                   type="button"
@@ -3619,19 +3774,19 @@ export default function App() {
                     setActiveSection('guide');
                     setGuideSubTab('pill');
                   }}
-                  className="w-full px-4 py-2.5 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 text-xs font-extrabold flex items-center justify-between cursor-pointer"
+                  className="w-full px-3.5 py-2 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 text-[11px] sm:text-xs font-extrabold flex items-center justify-between cursor-pointer"
                 >
                   <span>💊 Need to log an Emergency Pill (Postinor-2 / Plan B)?</span>
-                  <span>Open Pill Log →</span>
+                  <span className="shrink-0 ml-2">Log →</span>
                 </button>
 
                 {/* Mood Grid (Minimized by default) */}
-                <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-2xs">
+                <section className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 overflow-hidden shadow-2xs">
                   <button
                     type="button"
                     onClick={() => setShowMoodSection((prev) => !prev)}
                     aria-expanded={showMoodSection}
-                    className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-cream transition-colors cursor-pointer"
+                    className="w-full px-3.5 sm:px-5 py-3 flex items-center justify-between gap-2 text-left hover:bg-cream transition-colors cursor-pointer"
                   >
                     <h3 className="font-display font-extrabold text-sm sm:text-base text-slate-900">
                       How Are You Feeling Today?
@@ -4172,46 +4327,46 @@ export default function App() {
         {/* TAB 3: PILL & CARE ("Pill & Care")                                   */}
         {/* =================================================================== */}
         {activeSection === 'guide' && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-white border border-lavender-200 shadow-2xs">
+          <div className="space-y-3 sm:space-y-4">
+            <div className="grid grid-cols-3 gap-1 p-1 sm:p-1.5 rounded-2xl bg-white border border-lavender-200 shadow-2xs">
               <button
                 type="button"
                 onClick={() => setGuideSubTab('pill')}
-                className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                className={`py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-sm font-extrabold transition-all cursor-pointer truncate ${
                   guideSubTab === 'pill'
                     ? 'bg-amber-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-cream'
                 }`}
               >
-                💊 Emergency Pill
+                💊 Pill Log
               </button>
               <button
                 type="button"
                 onClick={() => setGuideSubTab('phase_guide')}
-                className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                className={`py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-sm font-extrabold transition-all cursor-pointer truncate ${
                   guideSubTab === 'phase_guide'
                     ? 'bg-lavender-700 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-cream'
                 }`}
               >
-                🧬 Phase Guide
+                🧬 Phases
               </button>
               <button
                 type="button"
                 onClick={() => setGuideSubTab('myths')}
-                className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+                className={`py-2 sm:py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-sm font-extrabold transition-all cursor-pointer truncate ${
                   guideSubTab === 'myths'
                     ? 'bg-rose-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-cream'
                 }`}
               >
-                🧠 Campus Myths
+                🧠 Myths
               </button>
             </div>
 
             {guideSubTab === 'pill' && (
-              <div className="space-y-4">
-                <section className="bg-white rounded-3xl border border-amber-200 p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="space-y-3 sm:space-y-4">
+                <section className="bg-white rounded-2xl sm:rounded-3xl border border-amber-200 p-4 sm:p-6 space-y-3 sm:space-y-4 shadow-xs">
                   <div>
                     <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900">
                       💊 Emergency Pill Logger (Postinor-2 / Plan B)
@@ -4306,8 +4461,8 @@ export default function App() {
             )}
 
             {guideSubTab === 'phase_guide' && (
-              <div className="space-y-4">
-                <section className="bg-white rounded-3xl border border-lavender-200 p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="space-y-3 sm:space-y-4">
+                <section className="bg-white rounded-2xl sm:rounded-3xl border border-lavender-200 p-4 sm:p-6 space-y-3 sm:space-y-4 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900">
@@ -4358,19 +4513,21 @@ export default function App() {
                 </section>
 
                 {showBioscienceCenter && (
-                  <BioscienceReproductiveEducationCenter
-                    currentStageKey={todayMetrics.stageKey}
-                    cycleDay={todayMetrics.cycleDay}
-                    avgCycleLength={todayMetrics.avgCycleLength}
-                    onNavigateToUpdateLmp={() => {
-                      setActiveSection('tracker');
-                      setTrackerSubTab('dates');
-                    }}
-                    onNavigateToEmergencyPillLogger={() => {
-                      setActiveSection('guide');
-                      setGuideSubTab('pill');
-                    }}
-                  />
+                  <Suspense fallback={<LazyViewFallback label="Loading Bioscience Center..." />}>
+                    <BioscienceReproductiveEducationCenter
+                      currentStageKey={todayMetrics.stageKey}
+                      cycleDay={todayMetrics.cycleDay}
+                      avgCycleLength={todayMetrics.avgCycleLength}
+                      onNavigateToUpdateLmp={() => {
+                        setActiveSection('tracker');
+                        setTrackerSubTab('dates');
+                      }}
+                      onNavigateToEmergencyPillLogger={() => {
+                        setActiveSection('guide');
+                        setGuideSubTab('pill');
+                      }}
+                    />
+                  </Suspense>
                 )}
               </div>
             )}
@@ -4421,11 +4578,15 @@ export default function App() {
             </div>
 
             {analyticsSubTab === 'trends' && (
-              <CycleTrendsSection
-                periods={sortedPeriods}
-                avgCycleLength={todayMetrics.avgCycleLength}
-                avgPeriodDuration={todayMetrics.avgPeriodDuration}
-              />
+              <Suspense fallback={<LazyViewFallback label="Loading Cycle Trends..." />}>
+                <CycleTrendsSection
+                  periods={sortedPeriods}
+                  avgCycleLength={todayMetrics.avgCycleLength}
+                  avgPeriodDuration={todayMetrics.avgPeriodDuration}
+                  currentStageKey={todayMetrics.hasLoggedPeriods ? todayMetrics.stageKey : undefined}
+                  onOpenClinicSummary={() => setShowClinicSummaryModal(true)}
+                />
+              </Suspense>
             )}
 
             {analyticsSubTab === 'hydration' && (
@@ -4472,15 +4633,17 @@ export default function App() {
             )}
 
             {analyticsSubTab === 'correlation' && (
-              <MoodStageCorrelationSection
-                userData={currentUser}
-                currentStageKey={todayMetrics.stageKey}
-                onSelectDate={(dateStr) => {
-                  setSelectedDateStr(dateStr);
-                  setActiveSection('checkin');
-                  setCheckinSubTab('mood');
-                }}
-              />
+              <Suspense fallback={<LazyViewFallback label="Loading Mood Correlations..." />}>
+                <MoodStageCorrelationSection
+                  userData={currentUser}
+                  currentStageKey={todayMetrics.stageKey}
+                  onSelectDate={(dateStr) => {
+                    setSelectedDateStr(dateStr);
+                    setActiveSection('checkin');
+                    setCheckinSubTab('mood');
+                  }}
+                />
+              </Suspense>
             )}
 
             {analyticsSubTab === 'badges' && (
@@ -4528,25 +4691,29 @@ export default function App() {
         {/* TAB 5: STUDY SYNC ("Study Sync")                                    */}
         {/* =================================================================== */}
         {activeSection === 'study' && (
-          <StudyExamSyncPlanner
-            userData={currentUser}
-            selectedDateStr={selectedDateStr}
-            metrics={selectedMetrics}
-            onUpdateUser={updateCurrentUser}
-            showToast={showToast}
-          />
+          <Suspense fallback={<LazyViewFallback label="Loading Study Sync..." />}>
+            <StudyExamSyncPlanner
+              userData={currentUser}
+              selectedDateStr={selectedDateStr}
+              metrics={selectedMetrics}
+              onUpdateUser={updateCurrentUser}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {/* =================================================================== */}
         {/* TAB 6: SIDRATU AI CLINIC ("Sidratu AI")                             */}
         {/* =================================================================== */}
         {activeSection === 'sidratu' && (
-          <SidratuClinicHub
-            userData={currentUser}
-            metrics={todayMetrics}
-            onUpdateUser={updateCurrentUser}
-            showToast={showToast}
-          />
+          <Suspense fallback={<LazyViewFallback label="Loading Sidratu AI..." />}>
+            <SidratuClinicHub
+              userData={currentUser}
+              metrics={todayMetrics}
+              onUpdateUser={updateCurrentUser}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
 
         {/* SLIM APP FOOTER */}
@@ -4731,34 +4898,51 @@ export default function App() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
               <div className="p-3 rounded-2xl bg-lavender-50 border border-lavender-200">
                 <div className="text-slate-500 font-bold">Cycle Length</div>
-                <div className="font-display font-extrabold text-base text-lavender-900">
+                <div className="font-display font-extrabold text-base text-lavender-900 tabular-nums">
                   {todayMetrics.hasLoggedPeriods ? `${todayMetrics.avgCycleLength} days` : 'Not logged'}
                 </div>
               </div>
               <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200">
                 <div className="text-slate-500 font-bold">Bleed Length</div>
-                <div className="font-display font-extrabold text-base text-rose-900">
+                <div className="font-display font-extrabold text-base text-rose-900 tabular-nums">
                   {todayMetrics.hasLoggedPeriods && todayMetrics.avgPeriodDuration > 0
                     ? `${todayMetrics.avgPeriodDuration} days`
                     : 'Not logged'}
                 </div>
               </div>
               <div className="p-3 rounded-2xl bg-cream border border-slate-200">
-                <div className="text-slate-500 font-bold">Logged Periods</div>
-                <div className="font-display font-extrabold text-base text-slate-900">
-                  {sortedPeriods.length}
+                <div className="text-slate-500 font-bold">6-Mo Variation</div>
+                <div className="font-display font-extrabold text-base text-slate-900 tabular-nums">
+                  {sixMonthInsights.confirmedIntervalsCount >= 2
+                    ? `±${sixMonthInsights.cycleVariationDays} days`
+                    : `${sortedPeriods.length} logged`}
                 </div>
               </div>
               <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
                 <div className="text-slate-500 font-bold">Emergency Pills</div>
-                <div className="font-display font-extrabold text-base text-amber-900">
+                <div className="font-display font-extrabold text-base text-amber-900 tabular-nums">
                   {(currentUser.emergencyPills || []).length}
                 </div>
               </div>
             </div>
 
+            <div className="rounded-2xl bg-lavender-50/60 border border-lavender-200 p-3.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-extrabold text-slate-900">
+                  Pattern Status: <span className="text-lavender-800">{sixMonthInsights.statusLabel}</span>
+                </span>
+                <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+                  Severe pain days (6m): {sixMonthInsights.severePainDaysCount}
+                </span>
+              </div>
+              <CompactPhaseLegend
+                activeStage={todayMetrics.hasLoggedPeriods ? todayMetrics.stageKey : undefined}
+                variant="onLight"
+              />
+            </div>
+
             <div className="text-xs text-slate-700 bg-cream p-4 rounded-2xl border border-slate-200 space-y-1.5">
-              <div className="font-extrabold text-slate-900">Recent Periods:</div>
+              <div className="font-extrabold text-slate-900">Recent Periods (included with chart in PDF):</div>
               {sortedPeriods.length === 0 ? (
                 <p>No periods recorded yet.</p>
               ) : (

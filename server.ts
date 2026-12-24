@@ -379,6 +379,21 @@ async function startServer() {
     res.json({ ok: true, adminConfig: persistentStore.adminConfig });
   });
 
+  app.post('/api/admin/config/reset', async (req, res) => {
+    const caller = await verifyFirebaseCaller(req);
+    if (!caller || !caller.isAdmin) {
+      res.status(403).json({ error: 'Owner Admin authorization required.' });
+      return;
+    }
+    persistentStore.adminConfig.adminPassword =
+      (process.env.ADMIN_CONSOLE_PASSWORD || DEFAULT_ADMIN_CFG.adminPassword).trim();
+    persistentStore.adminConfig.freeAccessPassword =
+      (process.env.FREE_ACCESS_PASSWORD || DEFAULT_ADMIN_CFG.freeAccessPassword).trim();
+    persistentStore.adminConfig.updatedAt = new Date().toISOString();
+    saveLegacyStore(persistentStore);
+    res.json({ ok: true, adminConfig: persistentStore.adminConfig });
+  });
+
   app.post('/api/users/delete', async (req, res) => {
     const caller = await verifyFirebaseCaller(req);
     if (!caller) {

@@ -7,6 +7,13 @@ import {
 } from '../firebase';
 import { buildMailtoFallbackHref, sendGmailMessage } from '../utils/gmailClient';
 
+export interface GmailTemplate {
+  id: string;
+  label: string;
+  subject: string;
+  body: string;
+}
+
 export interface GmailComposeRequest {
   to: string;
   subject: string;
@@ -14,6 +21,7 @@ export interface GmailComposeRequest {
   replyTo?: string;
   title?: string;
   subtitle?: string;
+  templates?: GmailTemplate[];
 }
 
 interface GmailSendConfirmModalProps {
@@ -232,6 +240,30 @@ export const GmailSendConfirmModal: React.FC<GmailSendConfirmModalProps> = ({
             className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-900"
           >
             {errorMsg}
+          </div>
+        )}
+
+        {request.templates && request.templates.length > 0 && (
+          <div className="space-y-1.5">
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Quick Templates
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {request.templates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => {
+                    setSubject(tpl.subject);
+                    setBody(tpl.body);
+                    setErrorMsg(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-lavender-200 bg-lavender-50/70 hover:bg-lavender-100 text-lavender-900 font-bold text-[11px] transition-colors cursor-pointer"
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

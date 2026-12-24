@@ -37,20 +37,21 @@ import {
   ArrowUpDown,
   CheckSquare,
   Square,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { AdminAccount, AdminConfig, SupportInquiry, UserData } from '../types';
 import {
   CREATOR_EMAIL,
   CREATOR_NAME,
-  DEFAULT_ADMIN_PASSWORD,
-  DEFAULT_FREE_ACCESS_PASSWORD,
   OWNER_ADMIN_EMAIL,
 } from '../constants';
 import { getTrialStatus } from '../utils/cycleEngine';
-import { resolveCustomerPhoneUsed } from '../firebase';
+import { getCurrentFirebaseIdToken, resolveCustomerPhoneUsed } from '../firebase';
 import {
   GmailComposeRequest,
   GmailSendConfirmModal,
+  GmailTemplate,
 } from './GmailSendConfirmModal';
 
 interface CustomRevenueItem {
@@ -146,6 +147,7 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
 
   const [adminPassInput, setAdminPassInput] = useState(adminConfig.adminPassword);
   const [freePassInput, setFreePassInput] = useState(adminConfig.freeAccessPassword);
+  const [showSavedSecrets, setShowSavedSecrets] = useState<boolean>(false);
   const [lastApprovedUserEmail, setLastApprovedUserEmail] = useState<string | null>(null);
   const [isSyncingEntries, setIsSyncingEntries] = useState<boolean>(false);
 
@@ -709,8 +711,12 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
 
   const handleSavePasswords = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanAdmin = adminPassInput.trim() || DEFAULT_ADMIN_PASSWORD;
-    const cleanFree = freePassInput.trim() || DEFAULT_FREE_ACCESS_PASSWORD;
+    const cleanAdmin = adminPassInput.trim() || adminConfig.adminPassword;
+    const cleanFree = freePassInput.trim() || adminConfig.freeAccessPassword;
+    if (!cleanAdmin || !cleanFree) {
+      showToast('Please enter both an Owner Admin password and a Free Access Code.', 'warning');
+      return;
+    }
     onUpdateAdminConfig({
       ...adminConfig,
       ownerEmail: OWNER_ADMIN_EMAIL,
@@ -725,18 +731,38 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
     );
   };
 
-  const handleResetDefaultPasswords = () => {
-    setAdminPassInput(DEFAULT_ADMIN_PASSWORD);
-    setFreePassInput(DEFAULT_FREE_ACCESS_PASSWORD);
-    onUpdateAdminConfig({
-      ...adminConfig,
-      ownerEmail: OWNER_ADMIN_EMAIL,
-      adminPassword: DEFAULT_ADMIN_PASSWORD,
-      freeAccessPassword: DEFAULT_FREE_ACCESS_PASSWORD,
-      additionalAdmins,
-      updatedAt: new Date().toISOString(),
-    });
-    showToast('🔄 Reset Owner Admin and Free 30-Day Access passwords to defaults.', 'info');
+  const handleResetDefaultPasswords = async () => {
+    try {
+      const idToken = await getCurrentFirebaseIdToken();
+      if (!idToken) {
+        showToast('Sign in online as Owner Admin to reset server default codes.', 'warning');
+        return;
+      }
+      const res = await fetch('/api/admin/config/reset', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) {
+        showToast('Could not reset default codes right now.', 'warning');
+        return;
+      }
+      const data = (await res.json()) as { adminConfig?: AdminConfig };
+      if (data.adminConfig) {
+        setAdminPassInput(data.adminConfig.adminPassword);
+        setFreePassInput(data.adminConfig.freeAccessPassword);
+        onUpdateAdminConfig({
+          ...adminConfig,
+          ownerEmail: OWNER_ADMIN_EMAIL,
+          adminPassword: data.adminConfig.adminPassword,
+          freeAccessPassword: data.adminConfig.freeAccessPassword,
+          additionalAdmins,
+          updatedAt: data.adminConfig.updatedAt || new Date().toISOString(),
+        });
+      }
+      showToast('🔄 Reset Owner Admin and Free 30-Day Access passwords from server defaults.', 'info');
+    } catch {
+      showToast('Network error while resetting default codes.', 'warning');
+    }
   };
 
   const handleAddAdminAccount = (e: React.FormEvent) => {
@@ -968,6 +994,54 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
     document.body.removeChild(a);
   };
 
+  const buildMemberEmailTemplates = (name: string, email: string, expDate?: string): GmailTemplate[] => {
+    const safeName = name || 'Student';
+    const validUntil = expDate || '30 days from today';
+    return [
+      {
+        id: 'payment_approved',
+        label: 'Payment Approved',
+        subject: '✅ BloomCampus & Sidratu 30-Day Subscription Approved!',
+        body:
+          `Hello ${safeName},\n\n` +
+          `Great news! Your Orange Money payment (Le 30) has been verified and approved by ${CREATOR_NAME}.\n\n` +
+          `• Account Email: ${email}\n` +
+          `• Subscription Status: Active (30-Day Full Access)\n` +
+          `• Valid Until: ${validUntil}\n\n` +
+          `Simply open the BloomCampus app and your account will automatically unlock with a welcome message.\n\n` +
+          `Warm regards,\n${CREATOR_NAME}\n${CREATOR_EMAIL}`,
+      },
+      {
+        id: 'welcome',
+        label: 'Welcome',
+        subject: '🌸 Welcome to BloomCampus & Sidratu Clinic!',
+        body:
+          `Hello ${safeName},\n\n` +
+          `Thank you for joining BloomCampus! Track your cycle, daily mood, study focus, and skincare care all in one place.\n\n` +
+          `Reply to this email anytime if you need help getting started.\n\n` +
+          `Warm regards,\n${CREATOR_NAME}\n${CREATOR_EMAIL}`,
+      },
+      {
+        id: 'renewal_reminder',
+        label: 'Renewal Reminder',
+        subject: '⏳ Reminder: Keep Your BloomCampus Access Active',
+        body:
+          `Hello ${safeName},\n\n` +
+          `Just a friendly reminder about your BloomCampus account (${email}). Renewing keeps your full cycle insights, reminders, and study planner unlocked without interruption.\n\n` +
+          `Warm regards,\n${CREATOR_NAME}\n${CREATOR_EMAIL}`,
+      },
+      {
+        id: 'support_followup',
+        label: 'Support Follow-Up',
+        subject: '💬 BloomCampus Support Follow-Up',
+        body:
+          `Hello ${safeName},\n\n` +
+          `Thank you for reaching out to BloomCampus Support. I wanted to follow up and confirm everything is working smoothly for you now.\n\n` +
+          `Warm regards,\n${CREATOR_NAME}\n${CREATOR_EMAIL}`,
+      },
+    ];
+  };
+
   const openApprovalGmailModal = (u: UserData) => {
     const expDate = u.subscriptionUntil
       ? new Date(u.subscriptionUntil).toLocaleDateString('en-US', {
@@ -976,21 +1050,14 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
           year: 'numeric',
         })
       : '30 days from today';
-    const subject = `✅ BloomCampus & Sidratu 30-Day Subscription Approved!`;
-    const body =
-      `Hello ${u.name || 'Student'},\n\n` +
-      `Great news! Your Orange Money payment (Le 30) has been verified and approved by ${CREATOR_NAME}.\n\n` +
-      `• Account Email: ${u.email}\n` +
-      `• Subscription Status: Active (30-Day Full Access)\n` +
-      `• Valid Until: ${expDate}\n\n` +
-      `Simply open the BloomCampus app and your account will automatically unlock with a welcome message.\n\n` +
-      `Warm regards,\n${CREATOR_NAME}\n${CREATOR_EMAIL}`;
+    const templates = buildMemberEmailTemplates(u.name || 'Student', u.email, expDate);
     setGmailCompose({
       to: u.email,
-      subject,
-      body,
-      title: 'Send Approval Email via Gmail',
-      subtitle: `Confirm the approval email to ${u.name || u.email}.`,
+      subject: templates[0].subject,
+      body: templates[0].body,
+      title: 'Send Member Email via Gmail',
+      subtitle: `Confirm the email to ${u.name || u.email} or pick a quick template.`,
+      templates,
     });
   };
 
@@ -3347,13 +3414,19 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                     <span className="font-mono text-xs text-lavender-900 font-bold bg-white px-2.5 py-1 rounded-lg border border-lavender-200">
                       {OWNER_ADMIN_EMAIL}
                     </span>
-                    <span className="font-mono text-xs text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
-                      Console Password: <strong>{adminConfig.adminPassword}</strong>
+                    <span className="font-mono text-xs text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200 inline-flex items-center gap-1.5">
+                      Console Password:{' '}
+                      <strong>{showSavedSecrets ? adminConfig.adminPassword || 'Not set' : '••••••••'}</strong>
                     </span>
                   </div>
-                  <span className="text-[11px] font-bold text-slate-500">
-                    Permanent Super Admin
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowSavedSecrets((prev) => !prev)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-lavender-100 border border-lavender-200 text-[11px] font-bold text-lavender-900 cursor-pointer self-start sm:self-auto"
+                  >
+                    {showSavedSecrets ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showSavedSecrets ? 'Hide Codes' : 'Show Codes'}</span>
+                  </button>
                 </div>
 
                 {additionalAdmins.map((adm) => {
@@ -3377,7 +3450,7 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                           {adm.email}
                         </span>
                         <span className="font-mono text-xs text-sage-900 bg-sage-50 px-2.5 py-1 rounded-lg border border-sage-200">
-                          Password: <strong>{adm.password}</strong>
+                          Password: <strong>{showSavedSecrets ? adm.password : '••••••••'}</strong>
                         </span>
                       </div>
 
@@ -3465,9 +3538,11 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                     Owner Admin Password ({OWNER_ADMIN_EMAIL})
                   </label>
                   <input
-                    type="text"
+                    type={showSavedSecrets ? 'text' : 'password'}
+                    autoComplete="off"
                     value={adminPassInput}
                     onChange={(e) => setAdminPassInput(e.target.value)}
+                    placeholder="Enter new admin password"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-300 bg-white font-mono font-extrabold text-sm text-slate-900 outline-none focus:border-lavender-700"
                   />
                 </div>
@@ -3477,9 +3552,11 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                     Free 30-Day Access Code (Student Unlock Code)
                   </label>
                   <input
-                    type="text"
+                    type={showSavedSecrets ? 'text' : 'password'}
+                    autoComplete="off"
                     value={freePassInput}
                     onChange={(e) => setFreePassInput(e.target.value)}
+                    placeholder="Enter new student unlock code"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-300 bg-white font-mono font-extrabold text-sm text-emerald-800 outline-none focus:border-lavender-700"
                   />
                 </div>
@@ -3657,6 +3734,44 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                       <p className="text-slate-700 bg-white p-2.5 rounded-xl border border-slate-100 whitespace-pre-line">
                         {inq.message}
                       </p>
+                      {inq.userEmail && inq.userEmail.includes('@') && (
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const replySubject = inq.subject.toLowerCase().startsWith('re:')
+                                ? inq.subject
+                                : `Re: ${inq.subject || 'BloomCampus Support'}`;
+                              const replyBody =
+                                `Hello ${inq.userName || 'Student'},\n\n` +
+                                `Thank you for reaching out to BloomCampus.\n\n` +
+                                `---\nOriginal message:\n${inq.message}\n\n` +
+                                `Warm regards,\n${CREATOR_NAME}\n${CREATOR_EMAIL}`;
+                              const templates = [
+                                {
+                                  id: 'direct_reply',
+                                  label: 'Direct Reply',
+                                  subject: replySubject,
+                                  body: replyBody,
+                                },
+                                ...buildMemberEmailTemplates(inq.userName || 'Student', inq.userEmail),
+                              ];
+                              setGmailCompose({
+                                to: inq.userEmail,
+                                subject: replySubject,
+                                body: replyBody,
+                                title: 'Reply via Gmail',
+                                subtitle: `Sending response to ${inq.userName || inq.userEmail} — pick a template or customize below.`,
+                                templates,
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-lavender-700 hover:bg-lavender-900 text-white font-extrabold text-[11px] inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>Reply via Gmail</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

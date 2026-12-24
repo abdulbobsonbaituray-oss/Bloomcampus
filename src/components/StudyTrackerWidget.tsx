@@ -337,6 +337,71 @@ export const StudyTrackerWidget: React.FC<StudyTrackerWidgetProps> = ({
     [activeReminders, todayISO]
   );
 
+  // Check for due-time reminders and alert once per reminder per account
+  useEffect(() => {
+    const accountKey = (userData.uid || userData.email || 'default')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]/g, '_');
+    const storageKey = `bloomcampus_notified_reminders_v1_${accountKey}`;
+
+    const checkDueReminders = () => {
+      const now = new Date();
+      const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      let notified: Record<string, string> = {};
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') notified = parsed as Record<string, string>;
+        }
+      } catch {
+        // ignore
+      }
+
+      let updated = false;
+      for (const rem of activeReminders) {
+        if (rem.dueDate !== todayISO) continue;
+        if (!rem.dueTime) continue;
+        if (rem.dueTime > currentHHMM) continue;
+        const token = `${rem.dueDate}@${rem.dueTime}`;
+        if (notified[rem.id] === token) continue;
+
+        notified[rem.id] = token;
+        updated = true;
+        showToast(
+          `🔔 Reminder due (${rem.dueTime}): ${rem.title}`,
+          'warning'
+        );
+        break; // Show one alert at a time so toasts don't overwrite each other
+      }
+
+      if (updated) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(notified));
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    checkDueReminders();
+    const intervalId = window.setInterval(checkDueReminders, 30_000);
+    return () => window.clearInterval(intervalId);
+  }, [activeReminders, todayISO, userData.uid, userData.email, showToast]);
+
+  const handleToggleReminder = useCallback(
+    (reminderId: string) => {
+      onUpdateUser((prev) => ({
+        ...prev,
+        academicTasks: (prev.academicTasks || []).map((t) =>
+          t.id === reminderId ? { ...t, completed: !t.completed } : t
+        ),
+      }));
+    },
+    [onUpdateUser]
+  );
+
   return (
     <section className="bg-white rounded-3xl shadow-sm border border-lavender-200 p-5 sm:p-6 space-y-5">
       {/* Header + Calendar Popup Trigger */}
@@ -687,6 +752,7 @@ export const StudyTrackerWidget: React.FC<StudyTrackerWidgetProps> = ({
         initialDateStr={selectedDateStr || todayISO}
         onAddSession={addStudySession}
         onDeleteSession={deleteStudySession}
+        onToggleReminder={handleToggleReminder}
       />
 
       {/* Popup Study Reminders */}

@@ -9,7 +9,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { CycleMetrics, UserData } from '../types';
-import { MOOD_CATEGORIES, PHASE_ADVISOR_DATA } from '../constants';
+import { MOOD_CATEGORIES, PHASE_ADVISOR_DATA, PHASE_COLOR_TOKENS } from '../constants';
 import {
   addDaysISO,
   calculateCycleMetrics,
@@ -18,10 +18,12 @@ import {
   formatShortMonthDay,
   getFertileStatusForDate,
   getLockedTodayISO,
+  getPhaseFadeInfo,
   isDateInLoggedPeriod,
   isDateInPredictedPeriod,
   parseDateISO,
 } from '../utils/cycleEngine';
+import { CompactPhaseLegend } from './CurrentPhaseFadeBar';
 
 interface FullScreenCalendarModalProps {
   isOpen: boolean;
@@ -209,8 +211,16 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
             const dayTasks = tasksByDate[dStr] || [];
             const dayAppts = appointmentsByDate[dStr] || [];
 
+            const phaseFade =
+              dayMetrics.hasLoggedPeriods && dayMetrics.cycleDay > 0
+                ? getPhaseFadeInfo(dayMetrics)
+                : null;
+            const dayPhaseColor = phaseFade ? PHASE_COLOR_TOKENS[phaseFade.currentStage] : null;
+            const dayNextColor = phaseFade ? PHASE_COLOR_TOKENS[phaseFade.nextStage] : null;
+
             let cellStyle =
               'bg-white hover:bg-lavender-50/60 text-slate-800 border border-slate-200/80';
+            let cellInlineStyle: React.CSSProperties | undefined;
             let markerBadge: { text: string; className: string } | null = null;
 
             if (isLoggedPeriod) {
@@ -228,29 +238,52 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
               };
             } else if (isPeakOvulation) {
               cellStyle =
-                'bg-sage-600 text-white font-bold border-2 border-sage-800 shadow-2xs z-[1]';
+                'bg-amber-500 text-white font-bold border-2 border-amber-600 shadow-2xs z-[1]';
               markerBadge = {
                 text: '⭐ Peak Ovulation',
-                className: 'bg-white/20 text-white border border-white/30',
+                className: 'bg-white/25 text-white border border-white/35',
               };
             } else if (isOvulationWindow) {
               cellStyle =
-                'bg-sage-100/90 text-sage-900 border-2 border-sage-500/80 font-semibold z-[1]';
+                'text-amber-950 border-2 border-amber-400/90 font-semibold z-[1]';
+              if (phaseFade && dayPhaseColor && dayNextColor) {
+                const bgAlpha = Number((0.12 + phaseFade.fadeOpacity * 0.24).toFixed(2));
+                const nextAlpha = Number((0.06 + phaseFade.progress * 0.16).toFixed(2));
+                cellInlineStyle = {
+                  background: `linear-gradient(135deg, rgba(${dayPhaseColor.rgb}, ${bgAlpha}) 0%, rgba(${dayNextColor.rgb}, ${nextAlpha}) 100%)`,
+                };
+              } else {
+                cellStyle += ' bg-amber-50';
+              }
               markerBadge = {
                 text: '🌸 Fertile Window',
-                className: 'bg-sage-200 text-sage-900',
+                className: 'bg-amber-200/80 text-amber-950',
               };
-            } else if (showStageLabels && dayMetrics.hasLoggedPeriods && dayMetrics.cycleDay > 0) {
-              if (dayMetrics.stageKey === 'FOLLICULAR') {
-                markerBadge = {
-                  text: '🌱 Follicular',
-                  className: 'bg-lavender-50 text-lavender-700 border border-lavender-200/70',
-                };
-              } else if (dayMetrics.stageKey === 'LUTEAL') {
-                markerBadge = {
-                  text: '🌙 Luteal',
-                  className: 'bg-peach-50 text-peach-800 border border-peach-200/70',
-                };
+            } else if (phaseFade && dayPhaseColor && dayNextColor) {
+              const bgAlpha = Number((0.07 + phaseFade.fadeOpacity * 0.22).toFixed(2));
+              const nextAlpha = Number((0.04 + phaseFade.progress * 0.14).toFixed(2));
+              cellStyle = 'text-slate-800 border hover:brightness-[0.98]';
+              cellInlineStyle = {
+                background: `linear-gradient(135deg, rgba(${dayPhaseColor.rgb}, ${bgAlpha}) 0%, rgba(${dayNextColor.rgb}, ${nextAlpha}) 100%)`,
+                borderColor: `rgba(${dayPhaseColor.rgb}, ${Number((0.24 + phaseFade.fadeOpacity * 0.34).toFixed(2))})`,
+              };
+              if (showStageLabels) {
+                if (dayMetrics.stageKey === 'FOLLICULAR') {
+                  markerBadge = {
+                    text: '🌱 Follicular',
+                    className: 'bg-white/75 text-emerald-800 border border-emerald-200/80',
+                  };
+                } else if (dayMetrics.stageKey === 'LUTEAL') {
+                  markerBadge = {
+                    text: '🌙 Luteal',
+                    className: 'bg-white/75 text-violet-800 border border-violet-200/80',
+                  };
+                } else if (dayMetrics.stageKey === 'OVULATION') {
+                  markerBadge = {
+                    text: '🌸 Ovulation',
+                    className: 'bg-white/75 text-amber-800 border border-amber-200/80',
+                  };
+                }
               }
             }
 
@@ -259,7 +292,8 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
                 key={dStr}
                 type="button"
                 onClick={() => onSelectDate(dStr)}
-                className={`relative ${
+                style={cellInlineStyle}
+                className={`relative overflow-hidden ${
                   compact ? 'h-16 p-1.5 rounded-xl' : 'h-24 sm:h-28 p-2 rounded-2xl'
                 } flex flex-col justify-between text-left transition-all cursor-pointer tabular-nums ${cellStyle} ${
                   isSelected ? 'ring-2 ring-slate-900 ring-offset-1 scale-[1.01] z-10' : ''
@@ -274,6 +308,23 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
                         ? 'calendar-peak-ovulation-glow'
                         : 'calendar-fertile-window-glow'
                     }`}
+                  />
+                )}
+
+                {/* Bottom fading phase strip dissolving into next phase color */}
+                {phaseFade && dayPhaseColor && dayNextColor && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5"
+                    style={{
+                      background: `linear-gradient(90deg, rgba(${dayPhaseColor.rgb}, ${
+                        isLoggedPeriod || isPeakOvulation
+                          ? Math.max(0.45, phaseFade.fadeOpacity)
+                          : Math.max(0.28, phaseFade.fadeOpacity)
+                      }) 0%, rgba(${dayNextColor.rgb}, ${Number(
+                        (0.22 + phaseFade.progress * 0.72).toFixed(2)
+                      )}) 100%)`,
+                    }}
                   />
                 )}
 
@@ -491,16 +542,16 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
                   <span>🩸 Predicted Period Window</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="relative w-3.5 h-3.5 rounded-md bg-sage-600 inline-flex items-center justify-center calendar-peak-ovulation-glow">
-                    <span className="w-1.5 h-1.5 rounded-full bg-gold-300 calendar-ovulation-beacon" />
+                  <span className="relative w-3.5 h-3.5 rounded-md bg-amber-500 inline-flex items-center justify-center calendar-peak-ovulation-glow">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white calendar-ovulation-beacon" />
                   </span>
                   <span>⭐ Peak Ovulation Date</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="relative w-3.5 h-3.5 rounded-md bg-sage-100 border-2 border-sage-500 inline-flex items-center justify-center calendar-fertile-window-glow">
-                    <span className="w-1.5 h-1.5 rounded-full bg-sage-600 calendar-ovulation-beacon" />
+                  <span className="relative w-3.5 h-3.5 rounded-md bg-amber-100 border-2 border-amber-400 inline-flex items-center justify-center calendar-fertile-window-glow">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-600 calendar-ovulation-beacon" />
                   </span>
-                  <span>🌸 Fertile Ovulation Window</span>
+                  <span>🌸 Fertile Window</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span>📚 Exam / Study</span>
@@ -520,6 +571,19 @@ export const FullScreenCalendarModal: React.FC<FullScreenCalendarModalProps> = (
                         : 'bleed end pending'
                     }`
                   : 'Log your first period start & end dates to unlock cycle predictions'}
+              </span>
+            </div>
+
+            {/* Compact 4-Color Fading Phase Legend */}
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="font-extrabold text-slate-500 uppercase tracking-wider text-[10px]">
+                  Fading Phase Colors:
+                </span>
+                <CompactPhaseLegend activeStage={todayMetrics.hasLoggedPeriods ? todayMetrics.stageKey : undefined} variant="onLight" />
+              </div>
+              <span className="text-[10px] font-semibold text-slate-500">
+                Color fades smoothly into the next phase as days advance
               </span>
             </div>
 

@@ -325,6 +325,27 @@ h1, h2, h3, .font-display {
   animation: ovulation-beacon-halo 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
+@keyframes phase-fade-drift {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.75;
+  }
+  75% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.phase-fade-shimmer {
+  animation: phase-fade-drift 4.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .intensity-indicator-active,
   .intensity-dot-active,
@@ -336,7 +357,8 @@ h1, h2, h3, .font-display {
   .calendar-peak-ovulation-glow,
   .calendar-fertile-window-glow,
   .calendar-ovulation-beacon,
-  .calendar-ovulation-beacon-halo {
+  .calendar-ovulation-beacon-halo,
+  .phase-fade-shimmer {
     animation: none !important;
   }
 }

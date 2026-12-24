@@ -149,18 +149,19 @@ export function isOwnerAdminCredentials(
   const cfg = adminConfig || getAdminConfig();
   const emailClean = email.trim().toLowerCase();
   const passClean = password.trim();
+  if (!passClean) return false;
   const passLower = passClean.toLowerCase();
-  const cfgAdminLower = cfg.adminPassword.trim().toLowerCase();
+  const cfgAdmin = (cfg.adminPassword || '').trim();
+  const cfgAdminLower = cfgAdmin.toLowerCase();
   const defaultAdminLower = DEFAULT_ADMIN_PASSWORD.trim().toLowerCase();
   const defaultFreeLower = DEFAULT_FREE_ACCESS_PASSWORD.trim().toLowerCase();
 
   if (
     emailClean === OWNER_ADMIN_EMAIL.toLowerCase() &&
-    (passClean === cfg.adminPassword.trim() ||
-      passLower === cfgAdminLower ||
-      passLower === defaultAdminLower ||
-      passLower === defaultAdminLower.replace(/\.$/, '') ||
-      passLower === defaultFreeLower)
+    ((cfgAdmin && (passClean === cfgAdmin || passLower === cfgAdminLower)) ||
+      (defaultAdminLower &&
+        (passLower === defaultAdminLower || passLower === defaultAdminLower.replace(/\.$/, ''))) ||
+      (defaultFreeLower && passLower === defaultFreeLower))
   ) {
     return true;
   }
@@ -171,6 +172,7 @@ export function isOwnerAdminCredentials(
         adm &&
         typeof adm.email === 'string' &&
         typeof adm.password === 'string' &&
+        adm.password.trim().length > 0 &&
         adm.email.trim().toLowerCase() === emailClean &&
         (adm.password.trim() === passClean ||
           adm.password.trim().toLowerCase() === passLower)
@@ -182,10 +184,10 @@ export function isOwnerAdminCredentials(
 }
 
 export function isSecretVipPassword(str: string, customFreePass?: string): boolean {
-  if (!str) return false;
-  const trimmed = str.trim();
-  const activeFreePass = (customFreePass || getAdminConfig().freeAccessPassword).trim();
-  if (trimmed === activeFreePass || trimmed === `${activeFreePass}.`) {
+  const trimmed = (str || '').trim();
+  if (!trimmed) return false;
+  const activeFreePass = (customFreePass ?? getAdminConfig().freeAccessPassword ?? '').trim();
+  if (activeFreePass && (trimmed === activeFreePass || trimmed === `${activeFreePass}.`)) {
     return true;
   }
   return SECRET_VIP_PASSWORDS.includes(trimmed);
@@ -481,6 +483,77 @@ export function calculateCycleMetrics(
     daysUntilNextPeriod,
     isIrregular,
     lockedTodayStr,
+  };
+}
+
+export interface PhaseFadeInfo {
+  currentStage: StageKey;
+  nextStage: StageKey;
+  dayInPhase: number;
+  phaseLengthDays: number;
+  daysUntilNextPhase: number;
+  /** 0 = start of current phase (full color), 1 = transitioning into next phase (mostly faded) */
+  progress: number;
+  /** Opacity for the active phase color (1.0 down to 0.18 as the next phase approaches) */
+  fadeOpacity: number;
+}
+
+const STAGE_ORDER: StageKey[] = ['MENSTRUATION', 'FOLLICULAR', 'OVULATION', 'LUTEAL'];
+
+export function getNextStageKey(stage: StageKey): StageKey {
+  const idx = STAGE_ORDER.indexOf(stage);
+  return STAGE_ORDER[(idx + 1) % STAGE_ORDER.length];
+}
+
+export function getPhaseFadeInfo(metrics: CycleMetrics): PhaseFadeInfo | null {
+  if (!metrics.hasLoggedPeriods || metrics.cycleDay <= 0) return null;
+
+  const currentStage = metrics.stageKey;
+  const nextStage = getNextStageKey(currentStage);
+  const totalCycle = Math.max(18, metrics.avgCycleLength || 28);
+  const ovStart = metrics.ovStart > 0 ? metrics.ovStart : Math.max(6, totalCycle - 19);
+  const ovEnd = metrics.ovEnd >= ovStart ? metrics.ovEnd : Math.min(totalCycle - 1, ovStart + 6);
+  const rawBleed = metrics.activePeriodDuration || metrics.avgPeriodDuration || 5;
+  const menstruationEnd = Math.max(1, Math.min(Math.max(1, ovStart - 1), rawBleed));
+
+  let startDay = 1;
+  let endDay = menstruationEnd;
+
+  if (currentStage === 'MENSTRUATION') {
+    startDay = 1;
+    endDay = Math.max(menstruationEnd, metrics.cycleDay);
+    if (metrics.cycleDay < ovStart && metrics.cycleDay <= menstruationEnd) {
+      endDay = menstruationEnd;
+    }
+  } else if (currentStage === 'FOLLICULAR') {
+    startDay = menstruationEnd + 1;
+    endDay = Math.max(startDay, ovStart - 1);
+  } else if (currentStage === 'OVULATION') {
+    startDay = ovStart;
+    endDay = Math.max(startDay, ovEnd);
+  } else {
+    startDay = ovEnd + 1;
+    endDay = Math.max(startDay, totalCycle);
+  }
+
+  const phaseLengthDays = Math.max(1, endDay - startDay + 1);
+  const dayInPhase = Math.max(1, metrics.cycleDay - startDay + 1);
+  const isOverdue = currentStage === 'LUTEAL' && metrics.cycleDay > totalCycle;
+  const daysUntilNextPhase = isOverdue ? 0 : Math.max(0, endDay - metrics.cycleDay + 1);
+
+  const progress = isOverdue
+    ? 1
+    : Math.min(1, Math.max(0, (dayInPhase - 1) / Math.max(1, phaseLengthDays)));
+  const fadeOpacity = Number((1 - progress * 0.82).toFixed(2));
+
+  return {
+    currentStage,
+    nextStage,
+    dayInPhase,
+    phaseLengthDays,
+    daysUntilNextPhase,
+    progress,
+    fadeOpacity,
   };
 }
 

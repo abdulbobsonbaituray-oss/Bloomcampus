@@ -20,14 +20,19 @@ import {
   AlertCircle,
   Sparkles,
   RefreshCw,
+  FileText,
 } from 'lucide-react';
-import { PeriodRecord } from '../types';
+import { PeriodRecord, StageKey } from '../types';
+import { PHASE_COLOR_TOKENS } from '../constants';
 import { diffDays, getSortedPeriods, parseDateISO } from '../utils/cycleEngine';
+import { CompactPhaseLegend } from './CurrentPhaseFadeBar';
 
 interface CycleTrendsSectionProps {
   periods: PeriodRecord[];
   avgCycleLength: number;
   avgPeriodDuration: number;
+  currentStageKey?: StageKey;
+  onOpenClinicSummary?: () => void;
 }
 
 interface SixMonthPoint {
@@ -51,6 +56,8 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
   periods,
   avgCycleLength,
   avgPeriodDuration,
+  currentStageKey,
+  onOpenClinicSummary,
 }) => {
   const [chartView, setChartView] = useState<'d3_variability' | 'both' | 'duration'>('d3_variability');
   const [hoveredPoint, setHoveredPoint] = useState<SixMonthPoint | null>(null);
@@ -178,6 +185,25 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
       maxDuration <= 7 &&
       (minDuration === 0 || minDuration >= 2);
 
+    let trendDirection: 'steady' | 'shorter' | 'longer' | 'variable' | 'pending' = 'pending';
+    if (cycleValues.length >= 3) {
+      const half = Math.floor(cycleValues.length / 2);
+      const earlyAvg = cycleValues.slice(0, half).reduce((a, b) => a + b, 0) / half;
+      const lateAvg = cycleValues.slice(-half).reduce((a, b) => a + b, 0) / half;
+      const delta = lateAvg - earlyAvg;
+      if (cycleVariation > 7) {
+        trendDirection = 'variable';
+      } else if (delta >= 2) {
+        trendDirection = 'longer';
+      } else if (delta <= -2) {
+        trendDirection = 'shorter';
+      } else {
+        trendDirection = 'steady';
+      }
+    } else if (cycleValues.length === 2) {
+      trendDirection = cycleVariation <= 7 ? 'steady' : 'variable';
+    }
+
     return {
       chartData: sixMonths,
       stats: {
@@ -189,6 +215,7 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
         maxDuration,
         loggedMonthsCount,
         isRegular,
+        trendDirection,
       },
     };
     // Depend on periodsSignature so array reference changes don't recompute unnecessarily
@@ -221,32 +248,36 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
 
     const rawPhases = [
       {
-        id: 'MENSTRUATION',
+        id: 'MENSTRUATION' as StageKey,
         label: '🩸 Menstruation',
         startDay: 0,
         endDay: bleedDays,
-        color: '#F43F5E',
+        daysCount: bleedDays,
+        color: PHASE_COLOR_TOKENS.MENSTRUATION.hex,
       },
       {
-        id: 'FOLLICULAR',
+        id: 'FOLLICULAR' as StageKey,
         label: '🌱 Follicular',
         startDay: bleedDays,
         endDay: ovulStart,
-        color: '#8B5CF6',
+        daysCount: Math.max(1, ovulStart - bleedDays),
+        color: PHASE_COLOR_TOKENS.FOLLICULAR.hex,
       },
       {
-        id: 'OVULATION',
+        id: 'OVULATION' as StageKey,
         label: '🌸 Ovulation',
         startDay: ovulStart,
         endDay: ovulEnd,
-        color: '#10B981',
+        daysCount: Math.max(1, ovulEnd - ovulStart),
+        color: PHASE_COLOR_TOKENS.OVULATION.hex,
       },
       {
-        id: 'LUTEAL',
+        id: 'LUTEAL' as StageKey,
         label: '🌙 Luteal',
         startDay: ovulEnd,
         endDay: totalRefDays,
-        color: '#F59E0B',
+        daysCount: Math.max(1, totalRefDays - ovulEnd),
+        color: PHASE_COLOR_TOKENS.LUTEAL.hex,
       },
     ];
 
@@ -494,41 +525,54 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
           </p>
         </div>
 
-        {/* Interactive Filter Controls */}
-        <div className="flex items-center gap-1 p-1 bg-lavender-50 rounded-2xl border border-lavender-100 self-start md:self-auto">
-          <button
-            type="button"
-            onClick={() => setChartView('d3_variability')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
-              chartView === 'd3_variability'
-                ? 'bg-white text-lavender-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            🎡 D3 Cycle Wheel
-          </button>
-          <button
-            type="button"
-            onClick={() => setChartView('both')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
-              chartView === 'both'
-                ? 'bg-white text-lavender-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Combined View
-          </button>
-          <button
-            type="button"
-            onClick={() => setChartView('duration')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
-              chartView === 'duration'
-                ? 'bg-white text-rose-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Period Duration
-          </button>
+        {/* Interactive Filter Controls + Quick PDF Export */}
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <div className="flex items-center gap-1 p-1 bg-lavender-50 rounded-2xl border border-lavender-100">
+            <button
+              type="button"
+              onClick={() => setChartView('d3_variability')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                chartView === 'd3_variability'
+                  ? 'bg-white text-lavender-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              🎡 D3 Cycle Wheel
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartView('both')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                chartView === 'both'
+                  ? 'bg-white text-lavender-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Combined View
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartView('duration')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                chartView === 'duration'
+                  ? 'bg-white text-rose-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Period Duration
+            </button>
+          </div>
+          {onOpenClinicSummary && (
+            <button
+              type="button"
+              onClick={onOpenClinicSummary}
+              className="px-3 py-2 rounded-xl bg-plum-900 hover:bg-lavender-900 text-gold-400 font-display font-extrabold text-xs flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Open and download your Doctor Summary PDF report"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Doctor PDF</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -550,6 +594,16 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
               {stats.minCycle > 0
                 ? `Variability: ±${stats.cycleVariation}d (SD ${stats.stdDev}d)${
                     avgCycleLength > 0 ? ` · Avg ${avgCycleLength}d` : ''
+                  }${
+                    stats.trendDirection === 'steady'
+                      ? ' · Steady'
+                      : stats.trendDirection === 'longer'
+                      ? ' · Trending slightly longer'
+                      : stats.trendDirection === 'shorter'
+                      ? ' · Trending slightly shorter'
+                      : stats.trendDirection === 'variable'
+                      ? ' · Variable rhythm'
+                      : ''
                   }`
                 : 'Log 2+ period dates to measure cycle length'}
             </span>
@@ -633,8 +687,13 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
                   <span className="w-3 h-2.5 bg-emerald-500/15 border border-emerald-500/40 inline-block rounded-xs" />
                   Clinical Normal Ring (25–35d)
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700">
-                  <span className="w-3 h-2.5 bg-gradient-to-r from-rose-500 via-violet-500 to-amber-500 inline-block rounded-full" />
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                  <span
+                    className="w-3.5 h-2 inline-block rounded-full"
+                    style={{
+                      background: `linear-gradient(90deg, ${PHASE_COLOR_TOKENS.MENSTRUATION.hex}, ${PHASE_COLOR_TOKENS.FOLLICULAR.hex}, ${PHASE_COLOR_TOKENS.OVULATION.hex}, ${PHASE_COLOR_TOKENS.LUTEAL.hex})`,
+                    }}
+                  />
                   4-Phase Outer Wheel
                 </span>
               </div>
@@ -943,28 +1002,25 @@ export const CycleTrendsSection: React.FC<CycleTrendsSectionProps> = ({
                   })}
                 </div>
 
-                {/* 4-Phase Outer Ring Legend */}
-                <div className="rounded-2xl bg-white border border-slate-200/90 p-3">
-                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    Outer Wheel 4 Hormonal Stages:
+                {/* Compact Unified 4-Phase Outer Ring Legend & Typical Day Spans */}
+                <div className="rounded-2xl bg-white border border-slate-200/90 p-3 space-y-2">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                    4-Phase Color Legend &amp; Typical Span:
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
-                    <span className="flex items-center gap-1.5 text-rose-700">
-                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" />
-                      🩸 Menstruation
-                    </span>
-                    <span className="flex items-center gap-1.5 text-violet-700">
-                      <span className="w-2.5 h-2.5 rounded-full bg-violet-500 inline-block" />
-                      🌱 Follicular
-                    </span>
-                    <span className="flex items-center gap-1.5 text-emerald-700">
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
-                      🌸 Ovulation
-                    </span>
-                    <span className="flex items-center gap-1.5 text-amber-700">
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
-                      🌙 Luteal
-                    </span>
+                  <CompactPhaseLegend activeStage={currentStageKey} variant="onLight" />
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-100 text-[10px] font-bold text-slate-600 tabular-nums">
+                    {d3WheelGeometry.phaseArcs.map((arc) => (
+                      <div key={arc.id} className="flex items-center justify-between gap-1">
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: arc.color }}
+                          />
+                          <span className="truncate">{arc.label.replace(/^[^\s]+\s/, '')}</span>
+                        </span>
+                        <span className="text-slate-500 font-semibold">~{arc.daysCount}d</span>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
