@@ -6,7 +6,9 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   reload,
   sendPasswordResetEmail,
   setPersistence,
@@ -61,30 +63,42 @@ if (typeof window !== 'undefined') {
 }
 
 function createPersistentDb() {
+  const databaseId =
+    (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId?.trim() || undefined;
   if (typeof window === 'undefined') {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
   }
   try {
-    return initializeFirestore(
-      app,
-      {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
+    return databaseId
+      ? initializeFirestore(
+          app,
+          {
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
+          },
+          databaseId
+        )
+      : initializeFirestore(app, {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        });
   } catch {
     try {
-      return initializeFirestore(
-        app,
-        {
-          localCache: persistentLocalCache(),
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
+      return databaseId
+        ? initializeFirestore(
+            app,
+            {
+              localCache: persistentLocalCache(),
+            },
+            databaseId
+          )
+        : initializeFirestore(app, {
+            localCache: persistentLocalCache(),
+          });
     } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
     }
   }
 }
@@ -92,6 +106,39 @@ function createPersistentDb() {
 export const auth = getAuth(app);
 export const db = createPersistentDb();
 export const googleProvider = new GoogleAuthProvider();
+export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+googleProvider.addScope(GMAIL_SEND_SCOPE);
+
+// Strictly in-memory OAuth access token (never persisted to localStorage or sessionStorage)
+let inMemoryGmailAccessToken: string | null = null;
+let inMemoryGmailTokenEmail: string | null = null;
+
+export function getGmailAccessToken(): string | null {
+  return inMemoryGmailAccessToken;
+}
+
+export function getGmailSenderEmail(): string | null {
+  return inMemoryGmailTokenEmail;
+}
+
+export function hasGmailAccessToken(): boolean {
+  return Boolean(inMemoryGmailAccessToken);
+}
+
+export function clearGmailAccessToken(): void {
+  inMemoryGmailAccessToken = null;
+  inMemoryGmailTokenEmail = null;
+}
+
+function captureGoogleCredentialToken(result: Awaited<ReturnType<typeof signInWithPopup>>): string | null {
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = credential?.accessToken || null;
+  if (accessToken) {
+    inMemoryGmailAccessToken = accessToken;
+    inMemoryGmailTokenEmail = result.user.email?.trim().toLowerCase() || null;
+  }
+  return accessToken;
+}
 
 export function isFirestoreOfflineError(error: unknown): boolean {
   const code = String((error as { code?: string })?.code || '').toLowerCase();
@@ -513,13 +560,98 @@ export async function sendPasswordResetEmailFirebase(email: string): Promise<boo
 
 export async function signInWithGooglePopup(): Promise<FirebaseUser> {
   const result = await signInWithPopup(auth, googleProvider);
+  captureGoogleCredentialToken(result);
   return result.user;
+}
+
+export interface ConnectGmailResult {
+  ok: boolean;
+  accessToken?: string;
+  senderEmail?: string;
+  error?: string;
+}
+
+export async function connectGmailForSending(): Promise<ConnectGmailResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      error: 'Please sign in first to connect your Gmail account for sending.',
+    };
+  }
+  const gmailProvider = new GoogleAuthProvider();
+  gmailProvider.addScope(GMAIL_SEND_SCOPE);
+  const customParams: Record<string, string> = {
+    prompt: 'consent',
+  };
+  if (user.email) {
+    customParams.login_hint = user.email;
+  }
+  gmailProvider.setCustomParameters(customParams);
+
+  const hasGoogleProvider = user.providerData.some((p) => p.providerId === 'google.com');
+  try {
+    const result = hasGoogleProvider
+      ? await reauthenticateWithPopup(user, gmailProvider)
+      : await linkWithPopup(user, gmailProvider);
+    const token = captureGoogleCredentialToken(result);
+    if (!token) {
+      return {
+        ok: false,
+        error: 'Google did not return Gmail sending permission. Please try again and allow Gmail access.',
+      };
+    }
+    return {
+      ok: true,
+      accessToken: token,
+      senderEmail: result.user.email?.trim().toLowerCase() || user.email?.trim().toLowerCase() || '',
+    };
+  } catch (err: unknown) {
+    const code = String((err as { code?: string })?.code || '');
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return { ok: false, error: 'Gmail connection was canceled.' };
+    }
+    if (code === 'auth/popup-blocked') {
+      return {
+        ok: false,
+        error: 'Popup was blocked by your browser. Please allow popups for this site and try again.',
+      };
+    }
+    if (code === 'auth/credential-already-in-use') {
+      return {
+        ok: false,
+        error:
+          'That Google account already has its own BloomCampus login. Sign in with Google to send from it, or use "Open Email App".',
+      };
+    }
+    if (code === 'auth/user-mismatch') {
+      return {
+        ok: false,
+        error: `Please select the Google account matching ${user.email || 'your current sign-in'}.`,
+      };
+    }
+    return {
+      ok: false,
+      error: 'Could not connect Gmail right now. Please try again or use "Open Email App".',
+    };
+  }
 }
 
 export function subscribeToFirebaseAuth(
   onUserChanged: (user: FirebaseUser | null) => void
 ): () => void {
-  return onAuthStateChanged(auth, onUserChanged);
+  return onAuthStateChanged(auth, (user) => {
+    if (!user) {
+      clearGmailAccessToken();
+    } else if (
+      inMemoryGmailTokenEmail &&
+      user.email &&
+      inMemoryGmailTokenEmail !== user.email.trim().toLowerCase()
+    ) {
+      clearGmailAccessToken();
+    }
+    onUserChanged(user);
+  });
 }
 
 export async function signInOrCreateWithSecretPasswordFirebase(
@@ -621,6 +753,7 @@ export async function signInOrCreateWithSecretPasswordFirebase(
 
 export async function signOutFirebase(): Promise<void> {
   revokeSecretPassAuthorization();
+  clearGmailAccessToken();
   try {
     await signOut(auth);
   } catch {
@@ -1129,6 +1262,7 @@ export async function fetchAllUsersFromFirestore(): Promise<Record<string, UserD
     });
     return assignSequentialCustomerNumbers(rawMap);
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return {};
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }

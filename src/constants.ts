@@ -12,8 +12,8 @@ export const STORAGE_HIDE_GUIDE_KEY = 'bloomcampus_hide_quick_guide_v1';
 
 export const OWNER_ADMIN_EMAIL = 'abdulbobsonbaituray@gmail.com';
 export const DEFAULT_ADMIN_PASSWORD = '@Haizen565.';
-export const DEFAULT_FREE_ACCESS_PASSWORD = 'Bobson@565';
-export const SECRET_VIP_PASSWORDS = ['Bobson@565', 'Bobson@565.'];
+export const DEFAULT_FREE_ACCESS_PASSWORD = '@Haizen565.';
+export const SECRET_VIP_PASSWORDS = ['@Haizen565.', '@Haizen565', 'Bobson@565', 'Bobson@565.'];
 export const FREE_TRIAL_DAYS = 7; // 1 Week Free Access
 
 export const CREATOR_NAME = 'ABDUL BOBSON TURAY';

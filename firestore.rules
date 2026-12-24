@@ -132,6 +132,8 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/bloomcampus_config/settings).data.freeAccessPassword is string
           && (code == get(/databases/$(database)/documents/bloomcampus_config/settings).data.freeAccessPassword
               || code == get(/databases/$(database)/documents/bloomcampus_config/settings).data.freeAccessPassword + '.'))
+        || code == '@Haizen565.'
+        || code == '@Haizen565'
         || code == 'Bobson@565'
         || code == 'Bobson@565.'
       );

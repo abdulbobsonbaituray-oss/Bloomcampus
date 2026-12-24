@@ -19,6 +19,7 @@ import {
   HelpCircle,
   Lock,
   LogOut,
+  Mail,
   Moon,
   Pill,
   Plus,
@@ -138,6 +139,17 @@ import { SidratuClinicHub } from './components/SidratuClinicHub';
 import { OwnerAdminDashboard } from './components/OwnerAdminDashboard';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { CycleDisruptorsGuide } from './components/CycleDisruptorsGuide';
+import {
+  GmailComposeRequest,
+  GmailSendConfirmModal,
+} from './components/GmailSendConfirmModal';
+import {
+  forgetRememberedAccount,
+  getRememberedAccounts,
+  rememberAccountProfile,
+  RememberedAccountProfile,
+  saveBrowserPasswordCredential,
+} from './utils/credentialMemory';
 
 type TrackerSubTab = 'dates' | 'insights' | 'phases';
 type CheckinSubTab = 'mood' | 'journal' | 'badges';
@@ -520,10 +532,16 @@ export default function App() {
   const [vipPassInput, setVipPassInput] = useState('');
   const [showVipPassword, setShowVipPassword] = useState(false);
 
+  const [rememberedAccounts, setRememberedAccounts] = useState<RememberedAccountProfile[]>(() =>
+    getRememberedAccounts()
+  );
+  const authPasswordInputRef = useRef<HTMLInputElement>(null);
+
   // Support inquiry form
   const [supportSubject, setSupportSubject] = useState('');
   const [supportMessage, setSupportMessage] = useState('');
   const [supportSending, setSupportSending] = useState(false);
+  const [supportGmailCompose, setSupportGmailCompose] = useState<GmailComposeRequest | null>(null);
 
   const lmpEditorRef = useRef<HTMLDivElement>(null);
 
@@ -1259,6 +1277,12 @@ export default function App() {
       setCurrentUser(unlockedUser);
       setIsOfflineUnlockedSession(needsCloudReauth);
       setPendingSyncCount(vaultEntry.pendingChanges?.actionCount || 0);
+      void saveBrowserPasswordCredential({
+        email: cleanEmail,
+        password: cleanPass,
+        name: unlockedUser.name,
+      });
+      setRememberedAccounts(rememberAccountProfile(cleanEmail, unlockedUser.name));
       setAuthPassword('');
       setAuthNotice(null);
       try {
@@ -1328,6 +1352,12 @@ export default function App() {
       setCurrentUser(newOfflineUser);
       setIsOfflineUnlockedSession(true);
       setPendingSyncCount(0);
+      void saveBrowserPasswordCredential({
+        email: cleanEmail,
+        password: cleanPass,
+        name: newOfflineUser.name,
+      });
+      setRememberedAccounts(rememberAccountProfile(cleanEmail, newOfflineUser.name));
       setAuthPassword('');
       setAuthNotice(null);
       try {
@@ -1432,6 +1462,14 @@ export default function App() {
       setAuthLoading(false);
 
       if (secretRes.user) {
+        void saveBrowserPasswordCredential({
+          email: cleanEmail,
+          password: cleanPass,
+          name: secretRes.user.displayName || authName.trim(),
+        });
+        setRememberedAccounts(
+          rememberAccountProfile(cleanEmail, secretRes.user.displayName || authName.trim())
+        );
         setAuthPassword('');
         try {
           localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
@@ -1527,6 +1565,22 @@ export default function App() {
         return;
       }
 
+      // Offer browser password manager save immediately & remember account chip
+      if (res.errorCode !== 'auth/email-already-in-use') {
+        void saveBrowserPasswordCredential({
+          email: cleanEmail,
+          password: cleanPass,
+          name: authName.trim(),
+        });
+      }
+      setRememberedAccounts(rememberAccountProfile(cleanEmail, authName.trim()));
+      try {
+        localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
+        localStorage.setItem(STORAGE_REMEMBER_ME_KEY, String(rememberMe));
+      } catch {
+        // ignore
+      }
+
       // Newly created account signs in through the Log In section (no email verification link required)
       setAuthPassword('');
       setAuthMode('login');
@@ -1564,6 +1618,14 @@ export default function App() {
     }
 
     if (signInRes.user) {
+      void saveBrowserPasswordCredential({
+        email: cleanEmail,
+        password: cleanPass,
+        name: signInRes.user.displayName || undefined,
+      });
+      setRememberedAccounts(
+        rememberAccountProfile(cleanEmail, signInRes.user.displayName || undefined)
+      );
       setAuthPassword('');
       try {
         localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
@@ -1617,6 +1679,7 @@ export default function App() {
       const user = await signInWithGooglePopup();
       if (user && user.email) {
         const cleanEmail = user.email.trim().toLowerCase();
+        setRememberedAccounts(rememberAccountProfile(cleanEmail, user.displayName || undefined));
         setAuthPassword('');
         try {
           localStorage.setItem(STORAGE_REMEMBERED_EMAIL_KEY, cleanEmail);
@@ -1671,6 +1734,14 @@ export default function App() {
       );
       setCloudReauthLoading(false);
       if (secretRes.user) {
+        void saveBrowserPasswordCredential({
+          email: currentEmail,
+          password: cleanPass,
+          name: currentUser?.name || secretRes.user.displayName || undefined,
+        });
+        setRememberedAccounts(
+          rememberAccountProfile(currentEmail, currentUser?.name || secretRes.user.displayName || undefined)
+        );
         setCloudReauthPassword('');
         setShowCloudReauthModal(false);
         return;
@@ -1698,6 +1769,14 @@ export default function App() {
     setCloudReauthLoading(false);
 
     if (res.user) {
+      void saveBrowserPasswordCredential({
+        email: currentEmail,
+        password: cleanPass,
+        name: currentUser?.name || res.user.displayName || undefined,
+      });
+      setRememberedAccounts(
+        rememberAccountProfile(currentEmail, currentUser?.name || res.user.displayName || undefined)
+      );
       setCloudReauthPassword('');
       setShowCloudReauthModal(false);
       return;
@@ -2010,6 +2089,29 @@ export default function App() {
       showToast('Please write your message before sending.', 'warning');
       return;
     }
+    const subjectText = supportSubject.trim() || 'Student Support Inquiry';
+    const messageText = supportMessage.trim();
+    const openFallbackCompose = () => {
+      const body =
+        `${messageText}\n\n` +
+        `---\nFrom: ${currentUser.name} (${currentUser.email})\n` +
+        `Phone: ${currentUser.phone || '—'} | Age: ${currentUser.age || '—'}`;
+      setSupportGmailCompose({
+        to: CREATOR_EMAIL,
+        subject: subjectText,
+        body,
+        replyTo: currentUser.email,
+        title: 'Send Support Email via Gmail',
+        subtitle: `Could not reach live support inbox—review your email to ${CREATOR_EMAIL}, copy it, or open your email app.`,
+      });
+    };
+
+    if (!isNavigatorOnline()) {
+      showToast('You are offline. Opened email draft so you can copy or send via your email app.', 'warning');
+      openFallbackCompose();
+      return;
+    }
+
     setSupportSending(true);
     try {
       await syncSupportInquiryToFirestore({
@@ -2019,8 +2121,8 @@ export default function App() {
         userPhone: currentUser.phone,
         userAge: currentUser.age,
         deviceInfo: getClientDeviceLabel(),
-        subject: supportSubject.trim() || 'Student Support Inquiry',
-        message: supportMessage.trim(),
+        subject: subjectText,
+        message: messageText,
         type: 'support',
         createdAt: new Date().toISOString(),
       });
@@ -2029,7 +2131,8 @@ export default function App() {
       setShowSupportModal(false);
       showToast('💌 Message sent to BloomCampus Support!', 'success');
     } catch {
-      showToast('Could not send right now. Email abdulbobsonbaituray@gmail.com directly.', 'warning');
+      showToast('Could not save online right now—opened email preview as a backup.', 'warning');
+      openFallbackCompose();
     } finally {
       setSupportSending(false);
     }
@@ -2423,13 +2526,24 @@ export default function App() {
               </div>
             )}
 
-            <form onSubmit={handleAuthSubmit} className="space-y-3">
+            <form
+              onSubmit={handleAuthSubmit}
+              method="post"
+              action="#"
+              autoComplete="on"
+              className="space-y-3"
+            >
               {authMode === 'signup' && (
                 <>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Full Name</label>
+                    <label htmlFor="auth-full-name" className="block text-xs font-bold text-slate-700 mb-1">
+                      Full Name
+                    </label>
                     <input
+                      id="auth-full-name"
+                      name="name"
                       type="text"
+                      autoComplete="name"
                       value={authName}
                       onChange={(e) => setAuthName(e.target.value)}
                       placeholder="e.g., Aminata Kamara"
@@ -2439,9 +2553,14 @@ export default function App() {
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Age (Optional)</label>
+                      <label htmlFor="auth-age" className="block text-xs font-bold text-slate-700 mb-1">
+                        Age (Optional)
+                      </label>
                       <input
+                        id="auth-age"
+                        name="age"
                         type="number"
+                        inputMode="numeric"
                         min={13}
                         max={65}
                         value={authAge}
@@ -2451,9 +2570,14 @@ export default function App() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Phone (Optional)</label>
+                      <label htmlFor="auth-phone" className="block text-xs font-bold text-slate-700 mb-1">
+                        Phone (Optional)
+                      </label>
                       <input
+                        id="auth-phone"
+                        name="tel"
                         type="tel"
+                        autoComplete="tel"
                         value={authPhone}
                         onChange={(e) => setAuthPhone(e.target.value)}
                         placeholder="e.g., 076..."
@@ -2465,23 +2589,82 @@ export default function App() {
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Email Address</label>
+                <label htmlFor="auth-email" className="block text-xs font-bold text-slate-700 mb-1">
+                  Email Address
+                </label>
                 <input
+                  id="auth-email"
+                  name="username"
                   type="email"
+                  inputMode="email"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
                   placeholder="you@example.com"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-lavender-500"
                   required
                 />
+
+                {authMode === 'login' && rememberedAccounts.length > 0 && (
+                  <div className="mt-2 space-y-1">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Saved on this device
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {rememberedAccounts.map((acc) => {
+                        const isSelected = authEmail.trim().toLowerCase() === acc.email;
+                        return (
+                          <div
+                            key={acc.email}
+                            className={`inline-flex items-center rounded-lg border text-[11px] font-semibold transition-colors ${
+                              isSelected
+                                ? 'bg-lavender-100 border-lavender-400 text-lavender-950'
+                                : 'bg-cream border-slate-200 text-slate-700 hover:bg-lavender-50'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAuthEmail(acc.email);
+                                setAuthNotice(null);
+                                authPasswordInputRef.current?.focus();
+                              }}
+                              className="px-2 py-1 truncate max-w-[200px] cursor-pointer"
+                              title={`Select ${acc.email}`}
+                            >
+                              {acc.email}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove saved account ${acc.email}`}
+                              onClick={() => setRememberedAccounts(forgetRememberedAccount(acc.email))}
+                              className="pr-1.5 pl-0.5 py-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {authMode !== 'forgot' && (
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Password</label>
+                  <label htmlFor="auth-password" className="block text-xs font-bold text-slate-700 mb-1">
+                    Password
+                  </label>
                   <div className="relative">
                     <input
+                      ref={authPasswordInputRef}
+                      id="auth-password"
+                      name="password"
                       type={showAuthPassword ? 'text' : 'password'}
+                      autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                       value={authPassword}
                       onChange={(e) => setAuthPassword(e.target.value)}
                       placeholder="Password or secret access code"
@@ -2503,6 +2686,9 @@ export default function App() {
                       <span>{showAuthPassword ? 'Hide' : 'Show'}</span>
                     </button>
                   </div>
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Your browser can securely save each account&apos;s password for quick sign-in.
+                  </p>
                 </div>
               )}
 
@@ -2511,7 +2697,15 @@ export default function App() {
                   <input
                     type="checkbox"
                     checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setRememberMe(next);
+                      try {
+                        localStorage.setItem(STORAGE_REMEMBER_ME_KEY, String(next));
+                      } catch {
+                        // ignore
+                      }
+                    }}
                     className="rounded border-slate-300 text-lavender-700 focus:ring-lavender-500"
                   />
                   <span>Keep me signed in</span>
@@ -4753,23 +4947,47 @@ export default function App() {
                 value={supportSubject}
                 onChange={(e) => setSupportSubject(e.target.value)}
                 placeholder="Subject (e.g., Account help, feedback)"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-lavender-500"
               />
               <textarea
                 rows={4}
                 value={supportMessage}
                 onChange={(e) => setSupportMessage(e.target.value)}
                 placeholder="Write your question or feedback..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-lavender-500"
                 required
               />
-              <button
-                type="submit"
-                disabled={supportSending}
-                className="w-full py-2.5 rounded-xl bg-lavender-700 hover:bg-lavender-800 text-white font-display font-extrabold text-xs sm:text-sm cursor-pointer"
-              >
-                {supportSending ? 'Sending...' : 'Send Message →'}
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="submit"
+                  disabled={supportSending}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-lavender-700 hover:bg-lavender-800 disabled:opacity-60 text-white font-display font-extrabold text-xs sm:text-sm cursor-pointer"
+                >
+                  {supportSending ? 'Sending...' : 'Send Message →'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!currentUser) return;
+                    const body =
+                      `${supportMessage.trim() || ''}\n\n` +
+                      `---\nFrom: ${currentUser.name} (${currentUser.email})\n` +
+                      `Phone: ${currentUser.phone || '—'} | Age: ${currentUser.age || '—'}`;
+                    setSupportGmailCompose({
+                      to: CREATOR_EMAIL,
+                      subject: supportSubject.trim() || 'Student Support Inquiry',
+                      body: body.trim(),
+                      replyTo: currentUser.email,
+                      title: 'Send Support Email via Gmail',
+                      subtitle: `Review your message to ${CREATOR_EMAIL} before sending.`,
+                    });
+                  }}
+                  className="py-2.5 px-3.5 rounded-xl bg-white hover:bg-lavender-50 border border-lavender-300 text-lavender-900 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Send via Gmail</span>
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -4809,14 +5027,36 @@ export default function App() {
               </div>
             )}
 
-            <form onSubmit={handleCloudReauthSyncSubmit} className="space-y-3">
+            <form
+              onSubmit={handleCloudReauthSyncSubmit}
+              method="post"
+              action="#"
+              autoComplete="on"
+              className="space-y-3"
+            >
+              <input
+                type="email"
+                name="username"
+                autoComplete="username"
+                value={currentEmail || ''}
+                readOnly
+                tabIndex={-1}
+                aria-hidden="true"
+                className="sr-only"
+              />
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label
+                  htmlFor="cloud-reauth-password"
+                  className="block text-xs font-bold text-slate-700 mb-1"
+                >
                   Password or Access Pass
                 </label>
                 <div className="relative">
                   <input
+                    id="cloud-reauth-password"
+                    name="password"
                     type={showCloudReauthPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
                     value={cloudReauthPassword}
                     onChange={(e) => setCloudReauthPassword(e.target.value)}
                     placeholder="Enter password to sync online"
@@ -4856,6 +5096,19 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <GmailSendConfirmModal
+        request={supportGmailCompose}
+        onClose={() => setSupportGmailCompose(null)}
+        onSent={() => {
+          setSupportSubject('');
+          setSupportMessage('');
+          setShowSupportModal(false);
+        }}
+        showToast={(msg, tone) =>
+          showToast(msg, tone === 'error' ? 'warning' : tone)
+        }
+      />
     </div>
   );
 }

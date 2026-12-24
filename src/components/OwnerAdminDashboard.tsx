@@ -48,6 +48,10 @@ import {
 } from '../constants';
 import { getTrialStatus } from '../utils/cycleEngine';
 import { resolveCustomerPhoneUsed } from '../firebase';
+import {
+  GmailComposeRequest,
+  GmailSendConfirmModal,
+} from './GmailSendConfirmModal';
 
 interface CustomRevenueItem {
   id: string;
@@ -195,6 +199,7 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
       return 0;
     }
   });
+  const [gmailCompose, setGmailCompose] = useState<GmailComposeRequest | null>(null);
 
   // =========================================================================
   // 2. USD ($) ⇄ SIERRA LEONEAN LEONES CONVERTER & CHECK CALCULATOR STATE
@@ -892,7 +897,11 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
         st.status,
         String(st.daysLeft),
       ]
-        .map((field) => `"${String(field).replace(/"/g, '""')}"`)
+        .map((field) => {
+          const str = String(field ?? '');
+          const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+          return `"${safe.replace(/"/g, '""')}"`;
+        })
         .join(',');
     });
     const csvContent = [headers.join(','), ...rows].join('\n');
@@ -938,18 +947,13 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
   const handleEmailAllLoginsToOwner = () => {
     const report = buildCustomerReportText();
     const subject = `📊 BloomCampus Live User Login Report (${usersList.length} People in App)`;
-    const mailto = `mailto:${encodeURIComponent(OWNER_ADMIN_EMAIL)}?subject=${encodeURIComponent(
-      subject
-    )}&body=${encodeURIComponent(report)}`;
-    const a = document.createElement('a');
-    a.href = mailto;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    showToast(
-      `✉️ Opened email to ${OWNER_ADMIN_EMAIL} with all ${usersList.length} user logins!`,
-      'success'
-    );
+    setGmailCompose({
+      to: OWNER_ADMIN_EMAIL,
+      subject,
+      body: report,
+      title: 'Send Login Report via Gmail',
+      subtitle: `Review the live report for all ${usersList.length} entries before sending.`,
+    });
   };
 
   const handleWhatsAppAllLoginsToOwner = () => {
@@ -964,7 +968,7 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
     document.body.removeChild(a);
   };
 
-  const buildApprovalEmailHref = (u: UserData) => {
+  const openApprovalGmailModal = (u: UserData) => {
     const expDate = u.subscriptionUntil
       ? new Date(u.subscriptionUntil).toLocaleDateString('en-US', {
           month: 'long',
@@ -981,9 +985,13 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
       `• Valid Until: ${expDate}\n\n` +
       `Simply open the BloomCampus app and your account will automatically unlock with a welcome message.\n\n` +
       `Warm regards,\n${CREATOR_NAME}\n${CREATOR_EMAIL}`;
-    return `mailto:${encodeURIComponent(u.email)}?subject=${encodeURIComponent(
-      subject
-    )}&body=${encodeURIComponent(body)}`;
+    setGmailCompose({
+      to: u.email,
+      subject,
+      body,
+      title: 'Send Approval Email via Gmail',
+      subtitle: `Confirm the approval email to ${u.name || u.email}.`,
+    });
   };
 
   const buildWhatsAppHref = (u: UserData) => {
@@ -1667,13 +1675,14 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                       <Phone className="w-3.5 h-3.5" />
                       <span>Send SMS</span>
                     </a>
-                    <a
-                      href={buildApprovalEmailHref(usersMap[lastApprovedUserEmail])}
-                      className="px-3 py-2 rounded-xl bg-white hover:bg-sage-100 text-sage-900 border border-sage-400 font-extrabold text-xs flex items-center gap-1.5"
+                    <button
+                      type="button"
+                      onClick={() => openApprovalGmailModal(usersMap[lastApprovedUserEmail])}
+                      className="px-3 py-2 rounded-xl bg-white hover:bg-sage-100 text-sage-900 border border-sage-400 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
                     >
                       <Mail className="w-3.5 h-3.5" />
                       <span>Send Email</span>
-                    </a>
+                    </button>
                   </div>
                 </div>
               )}
@@ -2212,13 +2221,14 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                                 <span>SMS</span>
                               </a>
 
-                              <a
-                                href={buildApprovalEmailHref(u)}
-                                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs flex items-center gap-1"
+                              <button
+                                type="button"
+                                onClick={() => openApprovalGmailModal(u)}
+                                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
                               >
                                 <Mail className="w-3.5 h-3.5" />
                                 <span>Email</span>
-                              </a>
+                              </button>
 
                               <button
                                 type="button"
@@ -3348,11 +3358,6 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
 
                 {additionalAdmins.map((adm) => {
                   const shareText = `Hello ${adm.name || 'Admin'}! You have been granted Admin Dashboard access on BloomCampus & Sidratu Clinic.\n• Admin Login Email: ${adm.email}\n• Admin Password: ${adm.password}`;
-                  const mailHref = `mailto:${encodeURIComponent(
-                    adm.email
-                  )}?subject=${encodeURIComponent(
-                    'Your BloomCampus Admin Dashboard Login Credentials'
-                  )}&body=${encodeURIComponent(shareText)}`;
 
                   return (
                     <div
@@ -3392,13 +3397,22 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
                           <span>Copy Details</span>
                         </button>
 
-                        <a
-                          href={mailHref}
-                          className="px-3 py-1.5 rounded-xl bg-lavender-50 hover:bg-lavender-100 text-lavender-900 border border-lavender-200 font-bold text-xs flex items-center gap-1"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGmailCompose({
+                              to: adm.email,
+                              subject: 'Your BloomCampus Admin Dashboard Login Credentials',
+                              body: shareText,
+                              title: 'Send Admin Login via Gmail',
+                              subtitle: `Review credentials email for ${adm.name || adm.email} before sending.`,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-lavender-50 hover:bg-lavender-100 text-lavender-900 border border-lavender-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
                         >
                           <Mail className="w-3.5 h-3.5" />
                           <span>Email Login</span>
-                        </a>
+                        </button>
 
                         <button
                           type="button"
@@ -3682,12 +3696,21 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
       <footer className="bg-white border-t border-slate-200 py-4 px-6 text-center text-xs text-slate-600 mb-4">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
           <span className="font-extrabold text-slate-900">Created by {CREATOR_NAME}</span>
-          <a
-            href={`mailto:${CREATOR_EMAIL}?subject=BloomCampus%20Owner%20Admin%20Support`}
-            className="font-bold text-lavender-700 hover:underline"
+          <button
+            type="button"
+            onClick={() =>
+              setGmailCompose({
+                to: CREATOR_EMAIL,
+                subject: 'BloomCampus Owner Admin Support',
+                body: `Hello ${CREATOR_NAME},\n\nI am reaching out from the BloomCampus Owner Admin dashboard regarding:\n`,
+                title: 'Contact Creator via Gmail',
+                subtitle: `Review your message to ${CREATOR_EMAIL} before sending.`,
+              })
+            }
+            className="font-bold text-lavender-700 hover:underline cursor-pointer"
           >
             Contact Creator: {CREATOR_EMAIL}
-          </a>
+          </button>
         </div>
       </footer>
 
@@ -3746,6 +3769,14 @@ export const OwnerAdminDashboard: React.FC<OwnerAdminDashboardProps> = ({
           })}
         </div>
       </nav>
+
+      <GmailSendConfirmModal
+        request={gmailCompose}
+        onClose={() => setGmailCompose(null)}
+        showToast={(msg, tone) =>
+          showToast(msg, tone === 'error' ? 'warning' : tone)
+        }
+      />
     </div>
   );
 };

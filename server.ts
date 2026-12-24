@@ -111,7 +111,7 @@ interface PersistentStore {
 const DEFAULT_ADMIN_CFG = {
   ownerEmail: OWNER_ADMIN_EMAIL,
   adminPassword: '@Haizen565.',
-  freeAccessPassword: 'Bobson@565',
+  freeAccessPassword: '@Haizen565.',
   additionalAdmins: [],
   updatedAt: new Date().toISOString(),
 };
@@ -268,6 +268,10 @@ async function startServer() {
 
   app.use(express.json({ limit: '5mb' }));
 
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
   // Authenticated single-user legacy data migration (returns ONLY caller's own verified record)
   app.post('/api/users/migrate-legacy', async (req, res) => {
     const caller = await verifyFirebaseCaller(req);
@@ -319,7 +323,7 @@ async function startServer() {
     }
 
     const envFree = (process.env.FREE_ACCESS_PASSWORD || '').trim();
-    const cfgFree = (persistentStore.adminConfig.freeAccessPassword || 'Bobson@565').trim();
+    const cfgFree = (persistentStore.adminConfig.freeAccessPassword || '@Haizen565.').trim();
     const candidates = Array.from(
       new Set(
         [
@@ -327,6 +331,8 @@ async function startServer() {
           envFree ? `${envFree}.` : '',
           cfgFree,
           `${cfgFree}.`,
+          '@Haizen565.',
+          '@Haizen565',
           'Bobson@565',
           'Bobson@565.',
         ].filter(Boolean)

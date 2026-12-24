@@ -1,12 +1,12 @@
 {
-  "projectId": "bloomcampus-12b5e",
-  "appId": "1:972693603163:web:af4f61d64ad6798e8f907e",
-  "apiKey": "AIzaSyC1F4DtOfObpahsBxh0ZdihuuvU5pATH9k",
-  "authDomain": "bloomcampus-12b5e.firebaseapp.com",
+  "projectId": "gen-lang-client-0250488269",
+  "appId": "1:413191347170:web:2435ad25bb180a64e137bb",
+  "apiKey": "AIzaSyB0qg4pOV_uO-V_eojoSnegtkp_6y5CVjg",
+  "authDomain": "gen-lang-client-0250488269.firebaseapp.com",
   "firestoreDatabaseId": "ai-studio-bloomcampuscolle-b9764ff8-d0fd-4b33-b26b-c73d9c27c4cd",
-  "storageBucket": "bloomcampus-12b5e.firebasestorage.app",
-  "messagingSenderId": "972693603163",
-  "measurementId": "G-MVEKRCVYZX",
-  "oAuthClientId": "972693603163-mlr4dtrf8t0rou57ju8iidvgjan4ovo9.apps.googleusercontent.com",
+  "storageBucket": "gen-lang-client-0250488269.firebasestorage.app",
+  "messagingSenderId": "413191347170",
+  "measurementId": "",
+  "oAuthClientId": "413191347170-ltkkovm58jl0bgajcoqgug7gf29rn3mh.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

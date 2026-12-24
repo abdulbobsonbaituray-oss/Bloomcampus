@@ -48,20 +48,30 @@ interface PersistedTimerState {
   subject: string;
 }
 
-const TIMER_STORAGE_KEY = 'bloomcampus_study_timer_v1';
+const TIMER_STORAGE_KEY_PREFIX = 'bloomcampus_study_timer_v1';
 
-function readPersistedTimer(): PersistedTimerState {
+function getTimerStorageKey(userData: UserData): string {
+  const identity = (userData.uid || userData.email || 'default')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '_');
+  return `${TIMER_STORAGE_KEY_PREFIX}_${identity}`;
+}
+
+function emptyTimerState(): PersistedTimerState {
+  return {
+    running: false,
+    accumulatedSeconds: 0,
+    startedAtMs: null,
+    sessionStartIso: null,
+    subject: '',
+  };
+}
+
+function readPersistedTimer(storageKey: string): PersistedTimerState {
   try {
-    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
-    if (!raw) {
-      return {
-        running: false,
-        accumulatedSeconds: 0,
-        startedAtMs: null,
-        sessionStartIso: null,
-        subject: '',
-      };
-    }
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return emptyTimerState();
     const parsed = JSON.parse(raw) as Partial<PersistedTimerState>;
     return {
       running: Boolean(parsed.running),
@@ -71,13 +81,7 @@ function readPersistedTimer(): PersistedTimerState {
       subject: typeof parsed.subject === 'string' ? parsed.subject : '',
     };
   } catch {
-    return {
-      running: false,
-      accumulatedSeconds: 0,
-      startedAtMs: null,
-      sessionStartIso: null,
-      subject: '',
-    };
+    return emptyTimerState();
   }
 }
 
@@ -88,7 +92,8 @@ export const StudyTrackerWidget: React.FC<StudyTrackerWidgetProps> = ({
   showToast,
 }) => {
   const todayISO = getLockedTodayISO();
-  const [timer, setTimer] = useState<PersistedTimerState>(() => readPersistedTimer());
+  const timerStorageKey = useMemo(() => getTimerStorageKey(userData), [userData.uid, userData.email]);
+  const [timer, setTimer] = useState<PersistedTimerState>(() => readPersistedTimer(timerStorageKey));
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [calendarOpen, setCalendarOpen] = useState<boolean>(false);
   const [remindersOpen, setRemindersOpen] = useState<boolean>(false);
@@ -106,12 +111,17 @@ export const StudyTrackerWidget: React.FC<StudyTrackerWidgetProps> = ({
   }, [selectedDateStr, todayISO]);
 
   useEffect(() => {
+    setTimer(readPersistedTimer(timerStorageKey));
+    setNowMs(Date.now());
+  }, [timerStorageKey]);
+
+  useEffect(() => {
     try {
-      localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(timer));
+      localStorage.setItem(timerStorageKey, JSON.stringify(timer));
     } catch {
       // ignore storage quota errors
     }
-  }, [timer]);
+  }, [timerStorageKey, timer]);
 
   useEffect(() => {
     if (!timer.running) return;
@@ -247,7 +257,10 @@ export const StudyTrackerWidget: React.FC<StudyTrackerWidgetProps> = ({
       : new Date(nowDate.getTime() - elapsedSeconds * 1000);
     const durationMinutes = Math.max(1, Math.round(elapsedSeconds / 60));
 
-    addStudySession(todayISO, {
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const sessionDateStr = `${startDate.getFullYear()}-${pad2(startDate.getMonth() + 1)}-${pad2(startDate.getDate())}`;
+
+    addStudySession(sessionDateStr || todayISO, {
       id: `study-${Date.now()}`,
       startTime: formatHHMM(startDate),
       endTime: formatHHMM(nowDate),
